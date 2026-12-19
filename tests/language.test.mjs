@@ -42,3 +42,12 @@ test('selector supports explicit choices and clearing the override',()=>{
  en.handlers.selected({detail:{value:'auto'}})
  assert.equal(en.saved,undefined)
 })
+test('device prefixes and values follow the interface language',()=>{
+ const pl=setup({ha:'pl'})
+ const en=setup({ha:'en'})
+ assert.equal(pl.deviceTitle('Light Sensor - TV Salon'),'Czujnik światła TV Salon')
+ assert.equal(pl.deviceTitle('Salon - Light Sensor - TV'),'Salon - Light Sensor - TV')
+ assert.equal(en.deviceTitle('Sound Sensor - TV'),'Sound Sensor - TV')
+ assert.equal(en.tr('Bawełna · Pościel · 1400 obr./min'),'Cotton · Bedding · 1400 rpm')
+ assert.equal(en.tr('Table_02_Course_FF'),'Table_02_Course_FF')
+})

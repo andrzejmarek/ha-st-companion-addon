@@ -38,8 +38,25 @@ const phrase=new RegExp('(?<![\\p{L}\\p{N}_])('+terms.map(escapeRE).join('|')+')
 export function tr(s){
  return lang==='pl'?s:s.replace(phrase,key=>messages[key])
 }
+// Translate only SmartThings-generated prefixes. Preserve the user's device name.
+const prefixes={'Light Sensor - ':'Czujnik światła ', 'Sound Sensor - ':'Czujnik dźwięku ', 'Hub - ':'Hub '}
+export function deviceTitle(value){
+ if(lang!=='pl')return value
+ for(const [prefix,label] of Object.entries(prefixes)){
+   if(value.startsWith(prefix))return label+value.slice(prefix.length)
+ }
+ return value
+}
 export function localize(root){
- if(lang==='pl')return
+ if(lang==='pl'){
+   for(const el of root.querySelectorAll('span[data-device-title]')){
+     if(!el.children.length)el.textContent=deviceTitle(el.textContent)
+   }
+   for(const el of root.querySelectorAll('ha-switch[name=id][aria-label]')){
+     el.setAttribute('aria-label',deviceTitle(el.getAttribute('aria-label')))
+   }
+   return
+ }
  const walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT)
  const exclude='script,style,pre,time,tbody [data-raw]:not(:has([data-attribute])),[translate=no]'
  for(let node=walker.nextNode();node;node=walker.nextNode()){

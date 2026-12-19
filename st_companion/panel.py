@@ -2,6 +2,7 @@ from datetime import datetime,timezone
 from html import escape
 import json,time,re
 from controls import FAMILIES, MODE
+from labels import value_label
 from pathlib import Path
 from features import selectable
 from protocol import VERSION
@@ -75,10 +76,10 @@ NAMES={
     "watts": "Pobór mocy",
     "humidity": "Wilgotność względna",
     "channel": "Kanał",
-    "rpm": "Ustawienie wirowania",
-    "rinses": "Ustawiona liczba płukań",
-    "dry_level": "Ustawiony poziom suszenia",
-    "water_temp": "Ustawienie temperatury wody"
+    "rpm": "Prędkość wirowania",
+    "rinses": "Liczba płukań",
+    "dry_level": "Poziom suszenia",
+    "water_temp": "Temperatura wody"
 }
 PROFILE_NAMES={
     ("light","mode"):"Dostępność pomiaru",
@@ -134,7 +135,7 @@ def controls_card(item,ids):
             if v.get("options"):kind+=f' ({len(v["options"])})'
             value=kind
             if result is not None and not isinstance(result,dict):
-                value=display("",result)+" "+esc(v.get("unit") or "")
+                value=display("program" if v["domain"]=="select" else "",result,item.get("profile"))+" "+esc(v.get("unit") or "")
             sub=esc(eid)+(" · "+kind if value!=kind else "")+("<br>"+tip if tip else "")
             content+=row(esc(v["label"]),sub,value,v["domain"])
         content+='</ha-list-base>'
@@ -209,7 +210,7 @@ def history(state):
         total=r.get("timing",{}).get("total")
         elapsed=duration(total) if total is not None and r["result"]!="rechecking" else ""
         text+=f'<details class="st-command" data-entry="{esc(r["ref"])}"><summary>'
-        text+=f'<span><span translate="no">{esc(r["device"])}</span> · {esc(label)}<small>{sub}</small></span>'
+        text+=f'<span><span data-device-title translate="no">{esc(r["device"])}</span> · {esc(label)}<small>{sub}</small></span>'
         text+=f'<span class="st-result">{result}<small>{elapsed}</small></span></summary>'
         text+=timing_line(r)+'</details>'
     if not text:
@@ -234,12 +235,13 @@ def stamp(value):
     if isinstance(value,(int,float)):value=datetime.fromtimestamp(value,timezone.utc).isoformat()
     return f'<time class="clock">{esc(value)}</time>'
 
-def display(k,v):
+def display(k,v,kind=None):
     if v is None or v=="":return "—"
     if k=="end":return stamp(v)
+    label=value_label(kind,k,str(v))
+    if label is not None:return esc(label)
     if k=="program":return esc(MODE.get(str(v),v))
-    if k=="phase" and v=="prewash":return "Mycie wstępne"
-    if k=="phase" and v=="idle":return "Brak aktywnego etapu"
+    if k in ("source","channel"):return '<span translate="no">'+esc(v)+'</span>'
     if k=="remote":return "Dozwolone" if v else "Niedozwolone"
     if isinstance(v,bool):
         return {"detected":("Nie wykryto dźwięku","Wykryto dźwięk"),"door":("Zamknięte","Otwarte"),"child_lock":("Odblokowana","Zablokowana")}.get(k,("Wyłączone","Włączone"))[v]
@@ -254,7 +256,7 @@ def summary(item):
     if item["profile"]=="audio":return display("mode",p.get("mode"))
     if p.get("power")=="off":return "Wyłączone"
     keys=["mode","program","temperature","remaining"] if item["profile"] not in ("tv","soundbar") else ["power","source","volume"]
-    return " · ".join(display(k,p[k]) for k in keys if p.get(k) is not None and (k!="remaining" or p[k])) or display("mode",p.get("mode"))
+    return " · ".join(display(k,p[k],item["profile"]) for k in keys if p.get(k) is not None and (k!="remaining" or p[k])) or display("mode",p.get("mode"))
 
 def panel(state,opts,status,busy,csrf,auth,preview,notice,route=''):
     opts={**DEFAULTS,**opts}
@@ -282,7 +284,7 @@ def panel(state,opts,status,busy,csrf,auth,preview,notice,route=''):
                 f'<ha-tab name="{text}" {"active" if active else ""}>'
                 f'<ha-svg-icon slot="icon" data-icon="{glyph}"></ha-svg-icon></ha-tab></a>')
     heading=('<ha-icon-button href="./" label="Urządzenia" data-icon="back"></ha-icon-button>'
-             +'<span translate="no">'+title(catalog[key])+'</span>') if key else ""
+             +'<span data-device-title translate="no">'+title(catalog[key])+'</span>') if key else ""
     result=f"""<!doctype html><html lang="pl"><head><meta charset="utf-8"><title>ST Companion</title>
 <meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="./ui.css"><script defer src="./ui.js"></script></head>
 <body><header><h1>{heading}</h1><nav aria-label="ST Companion">{nav}</nav></header><main>"""
@@ -310,7 +312,7 @@ def panel(state,opts,status,busy,csrf,auth,preview,notice,route=''):
     if notice: result+=f'<ha-alert role="status">{esc(notice)}</ha-alert>'
     if preview and preview["key"] in selected and time.time()<preview["expires"]:
         key=preview["key"]
-        result+=f'<ha-card class="note confirm"><h2 class="card-header">Potwierdź polecenie · <span translate="no">{esc(catalog[key]["name"])}</span></h2><pre>{esc(json.dumps(preview["cmd"],ensure_ascii=False,indent=2))}</pre>To polecenie może zmienić stan urządzenia. Potwierdzenie jest ważne przez minutę.'
+        result+=f'<ha-card class="note confirm"><h2 class="card-header">Potwierdź polecenie · <span data-device-title translate="no">{esc(catalog[key]["name"])}</span></h2><pre>{esc(json.dumps(preview["cmd"],ensure_ascii=False,indent=2))}</pre>To polecenie może zmienić stan urządzenia. Potwierdzenie jest ważne przez minutę.'
         result+=action("send","Wyślij polecenie",preview["nonce"],style="send")+action("cancel","Anuluj")+"</ha-card>"
         return result
     if state.get("after",0)>time.time():
@@ -356,7 +358,7 @@ def panel(state,opts,status,busy,csrf,auth,preview,notice,route=''):
         if tab=="attributes":
             return result+'<ha-card><h2 class="card-header">Atrybuty SmartThings</h2>'+picker(state,key,ids,form)+'</ha-card>'
         if tab!="commands":
-            info='<ha-list-base>'+row('<span translate="no">'+title(meta)+'</span>',esc(TYPES[item["profile"]])+" · "+esc(meta.get("type",""))+" · "+esc(key[-6:]),"",item["profile"])
+            info='<ha-list-base>'+row('<span data-device-title translate="no">'+title(meta)+'</span>',esc(TYPES[item["profile"]])+" · "+esc(meta.get("type",""))+" · "+esc(key[-6:]),"",item["profile"])
             info+=row("Stan",value=summary(item))+row("Ostatni odczyt",value=stamp(item.get("seen")))+row("Kolejny odczyt",value=stamp(item.get("next")))+'</ha-list-base>'
             name=card("Informacje o urządzeniu",info,action("refresh","Odśwież",key))
             links='<ha-list-nav aria-label="Encje">'
@@ -365,7 +367,7 @@ def panel(state,opts,status,busy,csrf,auth,preview,notice,route=''):
             links=card("Home Assistant",links+"</ha-list-nav>",device_link(ids))
             parts=[]
             for part,vals in item.get("parts",{}).items():
-                lines="".join(row(esc(reading_name(item["profile"],k)),esc(ids.get("#"+part+"."+k,"")),display(k,v),k) for k,v in vals.items())
+                lines="".join(row(esc(reading_name(item["profile"],k)),esc(ids.get("#"+part+"."+k,"")),display(k,v,item["profile"]),k) for k,v in vals.items())
                 parts.append(card("Czujniki" if part=="main" else "Druga komora",'<ha-list-base>'+lines+'</ha-list-base>'))
             if not parts:parts=[card("Czujniki",'<div class="card-content">Brak bieżących odczytów urządzenia.</div>')]
             return result+'<div class="columns" data-live><div>'+name+links+'</div>'+"".join(parts)+'</div></main></body></html>'
@@ -410,7 +412,7 @@ def panel(state,opts,status,busy,csrf,auth,preview,notice,route=''):
             kind=profile(m)
             label=title(m)
             sub=f'<span slot="description">{esc(TYPES[kind])}</span>' if label.casefold()!=TYPES[kind].casefold() else ""
-            rows+=f'<ha-settings-row wrap-heading class="device">{icon(kind,"prefix")}<span slot="heading" translate="no">{label}</span>{sub}<ha-switch name="id" translate="no" aria-label="{label}" value="{k}" {"checked" if k in selected else ""}></ha-switch></ha-settings-row>'
+            rows+=f'<ha-settings-row wrap-heading class="device">{icon(kind,"prefix")}<span slot="heading" data-device-title translate="no">{label}</span>{sub}<ha-switch name="id" translate="no" aria-label="{label}" value="{k}" {"checked" if k in selected else ""}></ha-switch></ha-settings-row>'
         intro='<div class="card-content">Wybierz urządzenia do monitorowania. Po wyłączeniu urządzenia jego encje staną się niedostępne.</div>'
         if catalog:
             intro+=f'<div class="filter">{search}</div>'+form+rows+'<div class="card-actions"><input type="hidden" name="action" value="save"><ha-button type="submit" variant="brand" appearance="accent">Zapisz wybór</ha-button></div></form>'
@@ -484,7 +486,7 @@ def panel(state,opts,status,busy,csrf,auth,preview,notice,route=''):
         for k in sorted(selected,key=lambda k:({"dishwasher":0,"oven":1,"washer":2,"dryer":3,"tv":4,"soundbar":5}.get(profile(catalog[k]),6),catalog[k]["name"])):
             item=normalized(state,k)
             attrs=len(state.get("attributes",{}).get(k,[]))
-            devices+=row('<span translate="no">'+title(catalog[k])+'</span>',f'Odczyt {stamp(item.get("seen"))} · <span title="Atrybuty · {attrs}">{attrs} {attribute_unit(attrs)}</span>',summary(item),item["profile"],"?view=device."+k)
+            devices+=row('<span data-device-title translate="no">'+title(catalog[k])+'</span>',f'Odczyt {stamp(item.get("seen"))} · <span title="Atrybuty · {attrs}">{attrs} {attribute_unit(attrs)}</span>',summary(item),item["profile"],"?view=device."+k)
         if not selected:devices+=row("Wybierz urządzenia do monitorowania",glyph="selection",href="?view=selection")
         result+=card(f'Urządzenia ({len(selected)})',devices+'</ha-list-nav>','<ha-button href="?view=selection" appearance="plain" variant="brand">Zarządzaj urządzeniami</ha-button>')+'</div>'
     return result+("</section>" if step else "")+"</main></body></html>"

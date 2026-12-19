@@ -1,3 +1,8 @@
+## 0.7.1
+
+- Localize laundry programs, cycle phases, oven modes, dishwasher programs and media states in Polish and English. Keep raw attributes and command payloads unchanged.
+- Keep unknown program codes visible when no matching device table exists.
+
 ## 0.7.0
 
 - Advertise ST Companion via Supervisor and support code-free pairing with integration 0.7.0. Manual codes remain available.
