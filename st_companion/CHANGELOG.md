@@ -1,3 +1,9 @@
+## 0.6.2
+
+- Guide new installations through Samsung sign-in, device discovery, synchronization, pairing and a verified summary.
+- Manage the Samsung session in Settings. Failed or cancelled sign-in keeps the previous credentials. Local sign-out pauses polling and controls.
+- Configure CLI timeout, sign-in duration and logging in the native Home Assistant app configuration. English and Polish are supported.
+
 ## 0.6.1
 
 - Release pending local snapshot requests on integration reload. Older clients can still watch without an ID.

@@ -1,5 +1,5 @@
 name: ST Companion
-version: "0.6.1"
+version: "0.6.2"
 slug: st_companion
 description: Monitor and control selected SmartThings devices in Home Assistant.
 url: https://github.com/andrzejmarek/ha-st-companion-addon
@@ -15,5 +15,11 @@ map:
     read_only: false
   - type: addon_config
     read_only: true
-options: {}
-schema: {}
+options:
+  cli_timeout_seconds: 70
+  login_timeout_minutes: 10
+  log_level: warning
+schema:
+  cli_timeout_seconds: int(20,70)
+  login_timeout_minutes: int(2,10)
+  log_level: list(warning|info)

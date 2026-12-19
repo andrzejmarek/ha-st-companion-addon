@@ -12,6 +12,11 @@ from protocol import publishable
 from restore import first_start
 import socket
 from pairing import pairing, initialize
+from account import connected, forget, promote, received, summary_ready
+
+technical = {"cli_timeout_seconds": 70, "login_timeout_minutes": 10, "log_level": "warning"}
+cancel_login = threading.Event()
+login_pending = False
 from refresh import collect, due
 from live import Updates
 updates = Updates()
@@ -65,7 +70,7 @@ def save(persist=True):
     if persist:
         write(data/"bridge.json",state)
     version = updates.new_version()
-    write(snapshot,publishable(dict(version=version, watch_cancel=True, status=status, time=int(time.time()), calls=state.get("calls",0),
+    write(snapshot,publishable(dict(version=version, watch_cancel=True, sign_in_required=not connected(state), status=status, time=int(time.time()), calls=state.get("calls",0),
                         quota=state.get("quota",0), last_ok=state.get("last_ok"),
                         budget=opts.get("daily_budget",300), last_command=state.get("last_command",{}),
                         devices={k:public(k) for k,v in state["cache"].items() if k in state["selected"]})))
@@ -92,7 +97,7 @@ def login_link():
 def callback(url,port):
     u=urlsplit(url.strip())
     code=parse_qs(u.query).get("code",[])
-    if (u.scheme!="http" or u.netloc!=f"localhost:{port}" or u.path!="/finish"
+    if (u.fragment or len(url)>4096 or "error" in parse_qs(u.query) or u.scheme!="http" or u.netloc!=f"localhost:{port}" or u.path!="/finish"
             or len(code)!=1 or not code[0] or len(code[0])>2048):
         raise ValueError
     return "/finish?"+urlencode({"code":code[0]})
@@ -100,7 +105,21 @@ def callback(url,port):
 class Failure(Exception):
     pass
 
-def cli(ids,op=None):
+def new_session():
+    # Keep the new login isolated until the device list confirms access.
+    with tempfile.TemporaryDirectory(dir=data, prefix=".login-") as tmp:
+        stage = Path(tmp)
+        rows = cli([], home=stage)
+        devices = catalog(rows)
+        if not devices or not set(state["selected"]).issubset(devices):
+            raise Failure("different_account")
+        if cancel_login.is_set() or stopping.is_set():
+            raise Failure("cancelled")
+        promote(stage, data / "cli")
+        return rows
+
+
+def cli(ids, op=None, *, home=None):
     global auth,status
     with tempfile.TemporaryDirectory() as tmp:
         target=Path(tmp)/"devices.json"
@@ -115,10 +134,13 @@ def cli(ids,op=None):
             for key in ids:
                 args+=["--device",key]
         env={k:os.environ[k] for k in ("PATH","HOME","BROWSER","LANG") if k in os.environ}
+        if home is not None:
+            env["HOME"] = str(home)
         with subprocess.Popen(args,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT,env=env) as proc:
             try:
-                deadline=time.monotonic()+70
+                started_login = False
+                deadline=time.monotonic()+technical["cli_timeout_seconds"]
                 while True:
                     try:
                         log=proc.communicate(timeout=1)[0].decode(errors="replace")
@@ -126,20 +148,26 @@ def cli(ids,op=None):
                     except subprocess.TimeoutExpired:
                         if stopping.is_set():
                             raise InterruptedError
-                        if not auth and (link:=login_link()):
-                            if op and op["kind"]=="send":
+                        if home is not None and cancel_login.is_set():
+                            raise Failure("cancelled")
+                        if not started_login and (link:=login_link()):
+                            started_login = True
+                            # Only an explicit sign-in may start an interactive browser flow.
+                            if home is None:
                                 raise Failure("authorization")
                             with lock:
-                                auth=link
+                                lifetime = technical["login_timeout_minutes"] * 60
+                                auth = (*link, secrets.token_hex(16), int(time.time()) + lifetime)
                                 status="login"
-                                deadline=time.monotonic()+605
+                                deadline=time.monotonic()+lifetime
+                                save(persist=False)
                         if time.monotonic()>deadline:
                             raise Failure("authorization" if auth else "timeout")
                 if proc.returncode or not target.exists():
                     if re.search(r"\b429\b|too many requests|quota exceeded",log,re.I):
                         raise Failure("429")
                     if op and op["kind"]=="send" and re.search(r"\b403\b",log):raise Failure("denied")
-                    if auth or re.search(r"\b(401|403)\b",log):
+                    if started_login or re.search(r"\b(401|403)\b",log):
                         raise Failure("authorization")
                     raise Failure("cli_error")
                 if op and op["kind"]=="send":
@@ -155,6 +183,7 @@ def cli(ids,op=None):
             finally:
                 if proc.poll() is None:
                     proc.kill()
+                    proc.wait()
                 with lock:
                     auth=None
 
@@ -181,7 +210,7 @@ def validate(req, now):
     key = req["device"]
     if req.get("action") != "control" or key not in state["selected"]:
         return "unavailable"
-    if stopping.is_set() or state.get("after", 0) > now or status in ("authorization", "login"):
+    if not connected(state) or login_pending or stopping.is_set() or state.get("after", 0) > now or status in ("authorization", "login"):
         return "blocked"
     row = state["cache"].get(key, {})
     if row.get("offline") or now > row.get("next", 0) + 120:
@@ -347,15 +376,19 @@ def worker_timeout(now):
 
 
 def cycle():
-    global busy,status,discover,operation,notice,active_lamp
+    global busy,status,discover,operation,notice,active_lamp,login_pending
     with lock:
         now=int(time.time())
         today=datetime.now(timezone.utc).date().isoformat()
         if state.get("day")!=today:
             state.update(day=today,calls=0)
+        if not connected(state) and not login_pending:
+            pending.clear()
+            return
         op=operation
         operation=None
-        scan=discover
+        signing_in = login_pending
+        scan = discover or signing_in
         discover=False
         if not op and not scan:
             active_lamp = take_lamp(now)
@@ -365,9 +398,11 @@ def cycle():
             requested.update(pending)
             pending.clear()
         if state["calls"]>=opts["daily_budget"]:
+            login_pending=False
             status="budget"
             return
         if now<state.get("after",0):
+            login_pending=False
             return
         ids=due(state["selected"],state["cache"],requested,time.time())
         # Don't pull verification forward with a manual refresh or idle batch.
@@ -386,7 +421,7 @@ def cycle():
         if not scan and ((not ids and not op) or status=="authorization"):
             return
         busy=True
-        status="sending" if op and op["kind"]=="send" else "reading"
+        status="login" if signing_in else ("sending" if op and op["kind"]=="send" else "reading")
         state["calls"]+=1
     try:
         with lock:
@@ -397,7 +432,7 @@ def cycle():
             op.setdefault("begin_ms", started_ms)
             op["timing"] = {"queue": round((started - op.get("queued_at", started))*1000)}
         try:
-            rows=cli([],op) if op else cli([] if scan else ids)
+            rows = new_session() if signing_in else (cli([],op) if op else cli([] if scan else ids))
         finally:
             elapsed = round((time.monotonic() - started)*1000)
             if op and op["kind"] == "send":
@@ -432,6 +467,12 @@ def cycle():
                 state["lamp_delay_ms"] = {k:v for k,v in state.get("lamp_delay_ms", {}).items() if k in updated}
                 state["revision"] = state.get("revision", 0) + 1
                 state["catalog"]=updated
+                if signing_in:
+                    state.update(signed_out=False, needs_login=False)
+                    if state.get("setup_step") == 1:
+                        state["setup_step"] = 2
+                    for row in state["cache"].values():
+                        row["next"] = 0
                 notice="Zaktualizowano listę urządzeń."
                 state["selected"]=[k for k in state["selected"] if k in state["catalog"]]
             else:
@@ -479,6 +520,8 @@ def cycle():
                         if check["control"] is None:check.pop("control")
                         record(check,result)
                 if requested: notice="Zakończono odczyt · liczba urządzeń: "+str(len(ids))
+            if technical["log_level"] == "info":
+                print("SmartThings", "sign-in" if signing_in else "scan" if scan else op["kind"] if op else "read", elapsed, "ms")
             state.update(last_ok=now,errors=0,after=0)
             status="ok"
     except InterruptedError:
@@ -488,6 +531,21 @@ def cycle():
     except Exception as exc:
         with lock:
             status=str(exc) if isinstance(exc,Failure) else "internal"
+            if signing_in and status != "429":
+                notice = {"cancelled": "Anulowano logowanie.",
+                          "different_account": "Brakuje wybranych urządzeń. Sprawdź konto Samsung."}.get(
+                              status, "Logowanie nie powiodło się. Spróbuj ponownie.")
+                status = "authorization" if not connected(state) else "ready"
+                return
+            if status == "authorization":
+                state["needs_login"] = True
+                if state.get("setup_step"):
+                    state["setup_step"] = 1
+                for check in state.pop("checks", {}).values():
+                    record(check, "unknown")
+                for queued in lamps.values():
+                    finish(queued, "blocked")
+                lamps.clear()
             if op and op["kind"]=="send":
                 if active_lamp:
                     previous = state.get("checks", {}).pop(op["key"], None)
@@ -509,6 +567,7 @@ def cycle():
     finally:
         with lock:
             busy=False
+            login_pending=False
             active_lamp=None
             try:
                 save()
@@ -549,26 +608,81 @@ def worker():
                 print("Refresh:",type(exc).__name__)
 
 def page(route="",feedback=True):
-    return panel(dict(state, delivery=updates.last_ack),opts,status,busy or pending or discover or operation or lamps,csrf,auth,preview if feedback else None,notice if feedback else "",route)
+    return panel(dict(state, delivery=updates.last_ack),opts,status,busy or login_pending or pending or discover or operation or lamps,csrf,auth,preview if feedback else None,notice if feedback else "",route)
 
 def handle(action,fields):
-    global discover,operation,notice,preview,opts
+    global discover,operation,notice,preview,opts,login_pending,status,auth
     now=int(time.time())
     key=fields.get("target",[""])[0]
-    if action=="finish" and auth:
-        port=auth[0]
-        if local(port,callback(fields["url"][0],port))[0]!=200: raise ValueError
+    if action in ("finish", "cancel_login"):
+        if not auth or fields.get("attempt") != [auth[2]] or now >= auth[3]:
+            notice = "Logowanie wygasło. Spróbuj ponownie."
+            return
+        if action == "cancel_login":
+            cancel_login.set()
+            auth = None
+            return
+        try:
+            path = callback(fields["url"][0], auth[0])
+            if local(auth[0], path)[0] != 200:
+                raise ValueError
+        except (ValueError, KeyError, OSError, http.client.HTTPException):
+            notice = "Sprawdź pełny adres powrotu z bieżącego logowania."
+        else:
+            auth = None
+            notice = ""
         return
     if action in ("settings","defaults","save","entities") and fields.get("version",[str(state.get("revision",0))])[0]!=str(state.get("revision",0)):
         notice="Ustawienia zmieniono w innej karcie. Sprawdź bieżący wybór i zapisz ponownie."
         return
-    if busy or operation or discover or pending or lamps:
+    if busy or login_pending or operation or discover or pending or lamps:
         notice="Odczyt już trwa."
         return
     notice=""
-    if action in ("settings","defaults"):
+    step = state.get("setup_step", 0)
+    wizard = fields.get("wizard") == [str(step)] and step > 0
+    if "wizard" in fields and not wizard:
+        notice = "Ustawienia zmieniono w innej karcie. Sprawdź bieżący wybór i zapisz ponownie."
+        return
+    if action in ("login", "logout"):
+        if state.get("checks"):
+            notice = "Trwa potwierdzanie polecenia. Spróbuj ponownie po odczycie."
+            return
+        preview = None
+        if action == "logout":
+            if fields.get("confirm") != ["local"] or fields.get("version") != [str(state.get("revision", 0))]:
+                raise ValueError
+            forget(data/"cli")
+            state.update(signed_out=True, needs_login=True, setup_step=1,
+                         revision=state.get("revision", 0)+1)
+            status = "signed_out"
+        elif state.get("after", 0) > now or (state.get("day") == datetime.now(timezone.utc).date().isoformat()
+                                             and state.get("calls", 0) >= opts["daily_budget"]):
+            notice = "Trwa przerwa lub wyczerpano budżet. Nie wysłano żądania."
+        else:
+            cancel_login.clear()
+            login_pending = True
+    elif action == "setup_start":
+        state["setup_step"] = 1
+    elif wizard and action in ("next", "back", "complete", "leave"):
+        validation = dict(state, delivery=updates.last_ack)
+        if action == "leave" and state["catalog"] and connected(state):
+            state.pop("setup_step", None)
+        elif action == "back" and step > 1:
+            state["setup_step"] -= 1
+        elif action == "next" and step == 1 and state["catalog"] and connected(state):
+            state["setup_step"] = 2
+        elif action == "next" and step == 4 and received(validation, time.time()):
+            state["setup_step"] = 5
+        elif action == "complete" and step == 5 and summary_ready(validation, time.time()):
+            state.pop("setup_step", None)
+        else:
+            notice = "Czekam na dane z Home Assistant."
+    elif action in ("settings","defaults"):
         opts=settings(fields) if action=="settings" else DEFAULTS.copy()
         state["settings"]=opts
+        if wizard and step == 3 and action == "settings":
+            state["setup_step"] = 4
         for k,row in state["cache"].items():
             if k not in state.get("checks",{}):schedule(state,k,row,now,opts)
         state["revision"]=state.get("revision",0)+1
@@ -586,6 +700,11 @@ def handle(action,fields):
         if set(state.get("checks", {})).difference(ids):
             notice="Trwa potwierdzanie polecenia. Spróbuj ponownie po odczycie."
             return
+        if wizard and step == 2:
+            if not ids:
+                notice = "Wybierz co najmniej jedno urządzenie."
+                return
+            state["setup_step"] = 3
         state["selected"]=ids
         state["checks"]={k:c for k,c in state.get("checks",{}).items() if k in ids}
         for store in ("cache","attributes"):
@@ -603,11 +722,11 @@ def handle(action,fields):
     elif action in ("scan", "describe", "send") and state.get("checks"):
         notice="Trwa potwierdzanie stanu. Nie wysłano żądania."
         return
+    elif not connected(state):
+        notice="Wymagane logowanie"
     elif action=="scan":
         discover=True
         preview=None
-    elif status=="authorization":
-        notice="Zaloguj się ponownie przez pobranie listy."
     elif action=="refresh":
         if key!="all" and key not in state["selected"]: raise ValueError
         ids=state["selected"] if key=="all" else [key]
@@ -667,6 +786,7 @@ class Handler(ResponseHandler):
     def do_POST(self):
         global notice
         if not self.allowed(): return
+        fields, action = {}, ""
         try:
             size=int(self.headers.get("Content-Length",0))
             if not 0<size<=262144: raise ValueError
@@ -686,6 +806,8 @@ class Handler(ResponseHandler):
             if code is not None:
                 return self.respond(200, code, {"Content-Type": "text/plain", "Cache-Control": "no-store"})
         route=parse_qs(urlsplit(self.path).query).get("view",[""])[0]
+        if action in ("setup_start","logout") or "wizard" in fields:
+            route = "setup" if state.get("setup_step") else ""
         self.respond(303, headers={"Location": "./?" + urlencode({"view": route[:90], "result": "1"})})
 
 if __name__=="__main__":
@@ -693,12 +815,18 @@ if __name__=="__main__":
     first_start()
     initialize()
     (data/"cli").mkdir(exist_ok=True)
-    opts=json.loads((data/"options.json").read_text())
+    options=json.loads((data/"options.json").read_text())
+    technical.update({k: options[k] for k in technical if k in options})
+    opts={k: options[k] for k in DEFAULTS if k in options}
     path=data/"bridge.json"
     state=json.loads(path.read_text()) if path.exists() else dict(catalog={},cache={},selected=[])
+    if not state["catalog"] and not state.get("last_ok"):
+        state.update(setup_step=1, needs_login=True)
     opts={**DEFAULTS,**opts,**state.get("settings",{})}
     status="429" if state.get("after",0)>time.time() and state.get("last_error")=="429" else "ready"
-    discover=bool(state["catalog"]) and any("caps" not in v for v in state["catalog"].values())
+    if not connected(state):
+        status = "signed_out" if state.get("signed_out") else "authorization"
+    discover=connected(state) and bool(state["catalog"]) and any("caps" not in v for v in state["catalog"].values())
     for row in state["cache"].values():
         if "controls" not in row: row["next"]=0
     save()

@@ -1,0 +1,10 @@
+configuration:
+  cli_timeout_seconds:
+    name: "Limit czasu CLI (sekundy)"
+    description: "Maksymalny czas zwykłego żądania SmartThings, od 20 do 70 sekund."
+  login_timeout_minutes:
+    name: "Czas na logowanie do Samsunga (minuty)"
+    description: "Od 2 do 10 minut. Aby się zalogować, otwórz interfejs webowy dodatku."
+  log_level:
+    name: "Poziom logowania"
+    description: "Tryb info zapisuje też udane operacje i ich czas, bez treści poleceń i linków logowania."

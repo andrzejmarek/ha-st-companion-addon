@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 import socket
 
-VERSION = "0.6.1"
+VERSION = "0.6.2"
 PROTOCOL = 1
 IMPORTED = Path("/config/st_companion.key")
 KEY = IMPORTED if IMPORTED.exists() else Path("/data/st_companion.key")

@@ -5,6 +5,7 @@ from controls import FAMILIES
 from pathlib import Path
 from features import selectable
 from protocol import VERSION
+from account import connected, received, summary_ready
 
 def registry():
     path=Path("/share/st_companion_entities.json")
@@ -172,13 +173,16 @@ def summary(item):
 def panel(state,opts,status,busy,csrf,auth,preview,notice,route=''):
     opts={**DEFAULTS,**opts}
     form=f'<form method="post"><input type="hidden" name="version" value="{state.get("revision",0)}"><input type="hidden" name="csrf" value="{csrf}">'
+    step = state.get("setup_step", 0) if route in ("", "setup") else 0
+    if step:
+        form += f'<input type="hidden" name="wizard" value="{step}">'
     def action(code,label,key="",extra="",style=""):
         return f'{form}<input type="hidden" name="target" value="{key}">{extra}<input type="hidden" name="action" value="{code}"><ha-button type="submit" variant="{"danger" if style=="send" else "brand"}" appearance="{"accent" if style else "plain"}">{icon("refresh") if code=="refresh" else ""}{esc(label)}</ha-button></form>'
     count=state.get("calls",0)
     budget=opts["daily_budget"]
     selected=state["selected"]
     catalog=state["catalog"]
-    status_text={"ok":"Połączono","ready":"Oczekiwanie na odczyt","cli_error":"Błąd CLI","internal":"Błąd przetwarzania","timeout":"Przekroczono czas oczekiwania","reading":"Pobieranie","login":"Logowanie","budget":"Limit dzienny","authorization":"Wymagane logowanie","queued":"W kolejce","429":"Przerwa po limicie","sending":"Wysyłanie"}.get(status,status)
+    status_text={"signed_out":"Wylogowano","ok":"Połączono","ready":"Oczekiwanie na odczyt","cli_error":"Błąd CLI","internal":"Błąd przetwarzania","timeout":"Przekroczono czas oczekiwania","reading":"Pobieranie","login":"Logowanie","budget":"Limit dzienny","authorization":"Wymagane logowanie","queued":"W kolejce","429":"Przerwa po limicie","sending":"Wysyłanie"}.get(status,status)
     tab,_,key=route.partition(".")
     if key not in selected:key=""
     tabs=[("","Urządzenia"),("selection","Wybór urządzeń"),("settings","Ustawienia"),("health","Diagnostyka")]
@@ -196,8 +200,23 @@ def panel(state,opts,status,busy,csrf,auth,preview,notice,route=''):
     result=f"""<!doctype html><html lang="pl"><head><meta charset="utf-8"><title>ST Companion</title>
 <meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="./ui.css"><script defer src="./ui.js"></script></head>
 <body><header><h1>{heading}</h1><nav aria-label="ST Companion">{nav}</nav></header><main>"""
+    if step:
+        title_step = ("Konto Samsung", "Wybór urządzeń", "Synchronizacja",
+                      "Parowanie z Home Assistant", "Podsumowanie")[step-1]
+        result += (f'<section class="setup"><div class="steps"><img src="./icon.png" alt="" width="44" height="44">'
+                   f'<div><small>Krok {step} / 5</small><h2>{title_step}</h2></div></div>'
+                   f'<wa-progress-bar value="{step*20}" aria-label="Postęp konfiguracji"></wa-progress-bar>')
+        tab = {2: "selection", 3: "settings", 4: "settings"}.get(step, "setup")
     if auth:
-        return result+f'<ha-card class="login"><a target="_blank" rel="noopener noreferrer" href="{esc(auth[1])}">Zaloguj w Samsung</a><p>Po zgodzie skopiuj adres powrotu localhost do pola poniżej w ciągu 10 minut.</p>'+action("finish","Dokończ logowanie",extra='<ha-input type="password" name="url" label="Adres powrotu" autocomplete="off" required></ha-input>')+'</ha-card>'
+        attempt = f'<input type="hidden" name="attempt" value="{auth[2]}">'
+        if notice:
+            result += f'<ha-alert alert-type="warning">{esc(notice)}</ha-alert>'
+        return result + f"""<ha-card outlined class="login" data-until="{auth[3]}">
+          <ha-button variant="brand" appearance="accent" target="_blank" rel="noopener noreferrer" href="{esc(auth[1])}">Zaloguj się do Samsunga</ha-button>
+          <p>Po zatwierdzeniu skopiuj pełny adres z paska przeglądarki. Zaczyna się od <b translate="no">http://localhost:{auth[0]}/finish</b>. Komunikat o braku połączenia jest spodziewany.</p>
+          <p>Wklej adres tylko tutaj. Pozostały czas <time id="login-time"></time></p>
+          {action("finish","Dokończ logowanie",extra=attempt+'<ha-input type="password" name="url" label="Adres powrotu" autocomplete="off" required></ha-input>',style="main")}
+          {action("cancel_login","Anuluj",extra=attempt)}</ha-card></main></body></html>"""
     if busy:
         result+='<wa-progress-bar id="busy" aria-label="Trwa odczyt" indeterminate></wa-progress-bar>'
         if not state["catalog"] or tab=="commands" and not preview:
@@ -210,7 +229,39 @@ def panel(state,opts,status,busy,csrf,auth,preview,notice,route=''):
         return result
     if state.get("after",0)>time.time():
         result+=f'<ha-alert alert-type="warning">Przerwa do {stamp(state["after"])}</ha-alert>'
-    if status=="authorization":result+=action("scan","Zaloguj ponownie",style="main")
+    linked = connected(state) and bool(catalog)
+    if not step and state.get("setup_step"):
+        result += '<ha-button appearance="plain" href="?view=setup">Wznów konfigurację</ha-button>'
+    if not step and status in ("authorization", "signed_out") and tab != "settings":
+        result += action("login","Zaloguj ponownie",style="main")
+    if step:
+        if step > 1:
+            result += '<div class="setup-nav">' + action("back","Wstecz") + '</div>'
+        if step == 1:
+            intro = ('<p>Połącz konto, aby pobrać listę urządzeń SmartThings. Hasło wpisujesz wyłącznie na stronie Samsunga.</p>'
+                     if not linked else '<p>Sesja jest zapisana. Możesz użyć bieżącej listy urządzeń.</p>')
+            choices = action("login","Zaloguj ponownie" if linked else "Połącz konto Samsung",style="" if linked else "main")
+            if linked:
+                choices += action("next","Dalej",style="main")
+            result += card("SmartThings",intro,choices)
+        if step == 5:
+            done = summary_ready(state, time.time())
+            info = (row("SmartThings", value="Połączono" if linked else "Wymagane logowanie", glyph="cloud")
+                    + row("Wybrane urządzenia", value=str(len(selected)), glyph="devices")
+                    + row("Ostatni udany odczyt", value=stamp(state.get("last_ok")))
+                    + row("Home Assistant", value="Połączono" if received(state,time.time()) else "Brak potwierdzenia"))
+            choices = action("complete","Zakończ",style="main") if done else action("refresh","Odśwież wszystko","all",style="main")
+            result += card("Konfiguracja zakończona" if done else "Oczekiwanie na dane",
+                           '<ha-list-base>'+info+'</ha-list-base>',choices)
+        if step in (1,5):
+            if linked:
+                result += action("leave","Zamknij kreator")
+            return result + "</section></main></body></html>"
+    if tab == "logout":
+        note = "<p>Usuniesz lokalną sesję Samsunga. Odczyty i sterowanie zostaną wstrzymane. Wybór urządzeń i parowanie z HA pozostaną zapisane.</p>"
+        return result + card("Wylogować z dodatku?", note,
+            '<ha-button href="?view=settings" appearance="plain">Anuluj</ha-button>' +
+            action("logout","Wyloguj",extra='<input type="hidden" name="confirm" value="local">',style="send")) + "</main></body></html>"
     if key:
         meta=catalog[key]
         item=normalized(state,key)
@@ -276,7 +327,7 @@ def panel(state,opts,status,busy,csrf,auth,preview,notice,route=''):
         intro='<div class="card-content">Wybierz urządzenia do monitorowania. Po wyłączeniu urządzenia jego encje staną się niedostępne.</div>'
         if catalog:
             intro+=f'<div class="filter">{search}</div>'+form+rows+'<div class="card-actions"><input type="hidden" name="action" value="save"><ha-button type="submit" variant="brand" appearance="accent">Zapisz wybór</ha-button></div></form>'
-        result+=card("Wybór urządzeń",intro,action("scan","Pobierz listę urządzeń"))
+        result+=card("SmartThings" if step else "Wybór urządzeń",intro,action("scan","Pobierz listę urządzeń"))
     elif tab=="settings":
         labels=dict(idle_minutes="W spoczynku",on_seconds="Po włączeniu",active_seconds="W trakcie pracy",final_seconds="Ostatnie 5 minut cyklu",sensor_minutes="Czujniki telewizorów",offline_minutes="Urządzenia offline",backoff_minutes="Przerwa po błędzie HTTP 429",daily_budget="Dzienny limit wywołań CLI")
         def setting(k):
@@ -284,13 +335,33 @@ def panel(state,opts,status,busy,csrf,auth,preview,notice,route=''):
             lo,hi=LIMITS[k]
             return f'<ha-settings-row wrap-heading><span slot="heading">{labels[k]}</span><span slot="description">Domyślnie {DEFAULTS[k]} {unit} · zakres {lo}–{hi}</span><ha-input accessible-label="{labels[k]}" type="number" input-suffix="{unit}" required name="{k}" value="{opts[k]}" min="{lo}" max="{hi}"></ha-input></ha-settings-row>'
         fields=[setting(k) for k in labels]
-        result+=card("Parowanie z Home Assistant", f"""
+        if not step:
+            account_status = ("Wylogowano" if state.get("signed_out") else "Wymagane logowanie"
+                              if not linked else "Połączono" if status=="ok" else "Sesja zapisana")
+            account = '<ha-list-base>' + row("SmartThings","Ostatni udany odczyt "+stamp(state.get("last_ok")),account_status,"cloud") + '</ha-list-base>'
+            choices = action("login","Zaloguj ponownie" if linked else "Połącz konto Samsung",style="main")
+            if not state.get("signed_out") and catalog:
+                choices = '<ha-button href="?view=logout" appearance="plain">Wyloguj</ha-button>' + choices
+            result += card("Konto Samsung", account, choices)
+            result += action("setup_start","Uruchom kreator konfiguracji")
+        if step != 3:
+            pairing_card=card("Parowanie z Home Assistant" if not step else "Home Assistant", f"""
           <div class="card-content"><p>Wklej kod w kreatorze integracji ST Companion. Kod jest jednorazowy i wygasa po 5 minutach.</p>
           <div id="pair-result" hidden><input readonly translate="no" aria-label="Kod parowania" autocomplete="off" spellcheck="false">
           <ha-button type="button" appearance="plain" id="pair-copy">Kopiuj kod</ha-button></div>
           <div role="status" id="pair-message"></div></div>""",
           f'<ha-button type="button" id="pair-create" data-csrf="{csrf}" appearance="outlined">Wygeneruj kod</ha-button>')
-        result+=card("Language / Język",'<ha-settings-row><span slot="heading">ST Companion</span><ha-button id="language" type="button" appearance="outlined" translate="no">English</ha-button></ha-settings-row>')
+            if step == 4:
+                paired = received(state, time.time())
+                result += ('<ha-alert alert-type="success">Home Assistant odbiera dane.</ha-alert>' if paired else
+                           '<p>Dodaj integrację ST Companion w Home Assistant. Wygeneruj kod, gdy poprosi o niego kreator integracji.</p>')
+                if not paired:
+                    result += pairing_card
+                result += action("next","Dalej" if paired else "Sprawdź połączenie",style="main")
+                return result + "</section></main></body></html>"
+            result += pairing_card
+        if not step:
+            result+=card("Language / Język",'<ha-settings-row><span slot="heading">ST Companion</span><ha-button id="language" type="button" appearance="outlined" translate="no">English</ha-button></ha-settings-row>')
         result+=form+'<input type="hidden" name="action" value="settings">'
         result+=card("Częstotliwość odczytów",'<div class="card-content">Dodatek grupuje odczyty i daje pierwszeństwo pracującym urządzeniom oraz poleceniom.</div>'+"".join(fields[:5]))
         result+=card("Limity i ponowne próby","".join(fields[5:]),'<ha-button type="submit" variant="brand" appearance="accent">Zapisz zmiany</ha-button>')
@@ -313,4 +384,4 @@ def panel(state,opts,status,busy,csrf,auth,preview,notice,route=''):
             devices+=row('<span translate="no">'+title(catalog[k])+'</span>',f'Odczyt {stamp(item.get("seen"))} · <span title="Atrybuty · {attrs}">{attrs} {attribute_unit(attrs)}</span>',summary(item),item["profile"],"?view=device."+k)
         if not selected:devices+=row("Wybierz urządzenia do monitorowania",glyph="selection",href="?view=selection")
         result+=card(f'Urządzenia ({len(selected)})',devices+'</ha-list-nav>','<ha-button href="?view=selection" appearance="plain" variant="brand">Zarządzaj urządzeniami</ha-button>')+'</div>'
-    return result+"</main></body></html>"
+    return result+("</section>" if step else "")+"</main></body></html>"

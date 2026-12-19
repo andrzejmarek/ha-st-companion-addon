@@ -165,6 +165,20 @@ document.addEventListener('submit',e=>{
  if(btn)btn.loading=true
 })
 window.addEventListener('pageshow',()=>{sending=false;document.querySelectorAll('ha-button[loading]').forEach(x=>x.loading=false)})
+const login = document.querySelector('[data-until]')
+if(login){
+ const remaining = document.querySelector('#login-time')
+ function countdown(){
+   const seconds = Math.max(0,Number(login.dataset.until)-Math.floor(Date.now()/1000))
+   remaining.textContent = Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0')
+   if(seconds>0)setTimeout(countdown,1000)
+   else if(!sending)setTimeout(()=>location.reload(),1500)
+ }
+ countdown()
+ window.addEventListener('pagehide',()=>{
+   login.querySelectorAll('[name=url]').forEach(field=>field.value='')
+ })
+}
 let pending=false
 async function syncLive(){
  if(document.hidden||pending||sending||document.activeElement?.closest('[data-live]'))return

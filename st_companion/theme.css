@@ -74,3 +74,15 @@ pre{overflow:auto}
 #pair-result{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 #pair-result input{flex:1 1 14rem;min-width:0;padding:12px;border:1px solid var(--divider-color);border-radius:8px;color:var(--primary-text-color);background:var(--secondary-background-color);font:inherit}
 #pair-message:not(:empty){margin-top:8px;color:var(--secondary-text-color)}
+
+main:has(.setup),main:has(.login){max-width:720px}
+.steps{display:flex;align-items:center;gap:16px;margin-block:8px 16px}
+.steps h2{margin:2px 0;font-size:var(--ha-font-size-xl);font-weight:var(--ha-font-weight-medium)}
+.setup>wa-progress-bar{display:block;margin-bottom:16px}
+.setup-nav{display:flex;justify-content:flex-start;margin:0 0 8px}
+.setup ha-card>p,.login p{margin:16px 0;line-height:1.55}
+.setup ha-card>p{margin-inline:16px}
+.login form{padding:8px 0}
+.login time{font-weight:var(--ha-font-weight-medium);color:var(--primary-text-color)}
+.login ha-input{width:100%}
+main>form:has([value="setup_start"]){margin:-8px 0 16px}
