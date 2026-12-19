@@ -4,6 +4,7 @@ import json,time,re
 from controls import FAMILIES
 from pathlib import Path
 from features import selectable
+from protocol import VERSION
 
 def registry():
     path=Path("/share/st_companion_entities.json")
@@ -299,7 +300,7 @@ def panel(state,opts,status,busy,csrf,auth,preview,notice,route=''):
         connection+=row("Dzienny limit dodatku","Reset o północy UTC",f'{count} / {budget}',"health")+'</ha-list-base>'
         connection+=f'<div class="meter"><wa-progress-bar aria-label="Wykorzystany limit" value="{min(100,100*count/budget)}"></wa-progress-bar></div>'
         connection+=row("Odpowiedzi HTTP 429","Od instalacji",str(state.get("quota",0)))
-        connection+='<p>Jedno wywołanie CLI może wysłać kilka żądań. Limit dodatku ustalasz w ustawieniach. Samsung rozlicza zapytania osobno.</p><p>ST Companion 0.6.0 · CLI 3.0.1</p>'
+        connection+=f'<p>Jedno wywołanie CLI może wysłać kilka żądań. Limit dodatku ustalasz w ustawieniach. Samsung rozlicza zapytania osobno.</p><p>ST Companion {VERSION} · CLI 3.0.1</p>'
         result+='<div data-live><div class="columns health">'+card("Połączenie",connection)+diagnostics(state)+'</div>'+history(state)+'</div>'
     else:
         intro=f'<ha-settings-row wrap-heading><img src="./icon.png" slot="prefix" alt="" width="44" height="44"><span slot="heading">ST Companion</span><span slot="description">{esc(status_text)} · Ostatni odczyt {stamp(state.get("last_ok"))}</span>'

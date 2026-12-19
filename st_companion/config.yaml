@@ -1,5 +1,5 @@
 name: ST Companion
-version: "0.6.0"
+version: "0.6.1"
 slug: st_companion
 description: Monitor and control selected SmartThings devices in Home Assistant.
 url: https://github.com/andrzejmarek/ha-st-companion-addon

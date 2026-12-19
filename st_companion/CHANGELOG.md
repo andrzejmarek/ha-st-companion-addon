@@ -1,3 +1,8 @@
+## 0.6.1
+
+- Release pending local snapshot requests on integration reload. Older clients can still watch without an ID.
+- Handle disconnected RPC, pairing and browser clients without a traceback, a second response or a command retry.
+
 ## 0.6.0
 
 - Separate app repository and independent integration updates.

@@ -2,12 +2,12 @@
 import signal
 import http.client, json, os, re, secrets, subprocess, tempfile, threading, time
 from datetime import datetime, timezone
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit, urlencode
 from controls import build,prepare,outcome
 from schedule import schedule,batch
-from transport import serve
+from transport import ResponseHandler, serve
 from protocol import publishable
 from restore import first_start
 import socket
@@ -65,7 +65,7 @@ def save(persist=True):
     if persist:
         write(data/"bridge.json",state)
     version = updates.new_version()
-    write(snapshot,publishable(dict(version=version, status=status, time=int(time.time()), calls=state.get("calls",0),
+    write(snapshot,publishable(dict(version=version, watch_cancel=True, status=status, time=int(time.time()), calls=state.get("calls",0),
                         quota=state.get("quota",0), last_ok=state.get("last_ok"),
                         budget=opts.get("daily_budget",300), last_command=state.get("last_command",{}),
                         devices={k:public(k) for k,v in state["cache"].items() if k in state["selected"]})))
@@ -266,14 +266,25 @@ def take_lamp(now):
 
 def submit(req):
     global operation
-    if req.get("action") == "watch":
+    if req.get("action") in ("watch", "unwatch"):
+        watch_id = req.get("watch_id")
+        if watch_id is not None and (not isinstance(watch_id, str)
+                                     or not re.fullmatch(r"[a-f0-9]{32}", watch_id)):
+            return "invalid"
+        if req["action"] == "unwatch":
+            if watch_id is None:
+                return "invalid"
+            updates.release(watch_id)
+            return "released"
         version = req.get("version", "")
         if not isinstance(version, str) or not re.fullmatch(r"[a-f0-9]{0,24}", version):
             return "invalid"
-        return updates.watch(version)
+        return updates.watch(version, watch_id=watch_id)
     with lock:
         now = int(time.time())
-        key = req["device"]
+        key = req.get("device")
+        if not isinstance(key, str):
+            return "invalid"
         if req.get("control") != "main.lamp" and (
                 busy or operation or lamps or discover or pending or key in state.get("checks", {})):
             return "busy"
@@ -628,12 +639,12 @@ def handle(action,fields):
     else: raise ValueError
     save()
 
-class Handler(BaseHTTPRequestHandler):
+class Handler(ResponseHandler):
     def log_message(self,*args):
         pass
     def allowed(self):
         if self.client_address[0]!="172.30.32.2" or self.path.split("?")[0] not in ("/","/ui.js","/ui.css","/icon.png"):
-            self.send_error(403)
+            self.respond(403)
             return False
         return True
     def do_GET(self):
@@ -641,22 +652,18 @@ class Handler(BaseHTTPRequestHandler):
         asset=self.path.split("?")[0][1:]
         if asset:
             body=Path(asset).read_bytes()
-            self.send_response(200)
-            self.send_header("Content-Type",{"ui.css":"text/css","ui.js":"text/javascript","icon.png":"image/png"}[asset])
-            self.send_header("Cache-Control","no-store")
-            self.end_headers()
-            self.wfile.write(body)
-            return
+            mime = {"ui.css": "text/css", "ui.js": "text/javascript", "icon.png": "image/png"}
+            return self.respond(200, body, {"Content-Type": mime[asset], "Cache-Control": "no-store"})
         with lock:
             query=parse_qs(urlsplit(self.path).query)
             body=page(query.get("view",[""])[0],query.get("result")==["1"]).encode()
-        self.send_response(200)
-        self.send_header("Content-Type","text/html; charset=utf-8")
-        self.send_header("Cache-Control","no-store")
-        self.send_header("Referrer-Policy","no-referrer")
-        self.send_header("Content-Security-Policy",f"default-src 'none'; connect-src 'self'; font-src 'self'; img-src 'self'; script-src 'self' 'nonce-{csrf}'; style-src 'self' 'unsafe-inline'; form-action 'self'")
-        self.end_headers()
-        self.wfile.write(body)
+        self.respond(200, body, {
+            "Content-Type": "text/html; charset=utf-8",
+            "Cache-Control": "no-store",
+            "Referrer-Policy": "no-referrer",
+            "Content-Security-Policy": f"default-src 'none'; connect-src 'self'; font-src 'self'; img-src 'self'; script-src 'self' 'nonce-{csrf}'; style-src 'self' 'unsafe-inline'; form-action 'self'",
+        })
+
     def do_POST(self):
         global notice
         if not self.allowed(): return
@@ -664,26 +671,22 @@ class Handler(BaseHTTPRequestHandler):
             size=int(self.headers.get("Content-Length",0))
             if not 0<size<=262144: raise ValueError
             fields=parse_qs(self.rfile.read(size).decode(),max_num_fields=2500)
-            if fields.get("csrf")!=[csrf]: return self.send_error(403)
+            if fields.get("csrf")!=[csrf]: return self.respond(403)
             action=fields["action"][0]
             if action=="pair" and self.headers.get("X-ST-Pair")=="1":
                 code = pairing.issue(socket.gethostname().lower().replace("_","-")).encode()
-                self.send_response(200)
-                self.send_header("Content-Type","text/plain")
-                self.send_header("Cache-Control","no-store")
-                self.send_header("Content-Length",str(len(code)))
-                self.end_headers()
-                self.wfile.write(code)
-                return
-            with lock:
-                handle(action,fields)
-                wake.set()
+            else:
+                code = None
+                with lock:
+                    handle(action,fields)
+                    wake.set()
         except (ValueError,KeyError,TypeError,OverflowError,OSError,http.client.HTTPException):
             notice="Nie wykonano operacji. Sprawdź argumenty, sesję i ważność potwierdzenia."
-        self.send_response(303)
+        else:
+            if code is not None:
+                return self.respond(200, code, {"Content-Type": "text/plain", "Cache-Control": "no-store"})
         route=parse_qs(urlsplit(self.path).query).get("view",[""])[0]
-        self.send_header("Location","./?"+urlencode({"view":route[:90],"result":"1"}))
-        self.end_headers()
+        self.respond(303, headers={"Location": "./?" + urlencode({"view": route[:90], "result": "1"})})
 
 if __name__=="__main__":
     os.umask(0o077)

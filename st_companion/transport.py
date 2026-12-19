@@ -20,43 +20,62 @@ def authenticate(data,signature,key,used,now):
     used[req["nonce"]]=now
     return req
 
+class ResponseHandler(BaseHTTPRequestHandler):
+    """Only treat peer disconnects as expected during response delivery."""
+
+    def respond(self, status, body=b"", headers=None):
+        try:
+            if status == 403:
+                self.send_error(status)
+                return
+            self.send_response(status)
+            for name, value in (headers or {}).items():
+                self.send_header(name, value)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            if body:
+                self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            # The peer left. Never retry a write or send a second response.
+            self.close_connection = True
+
+
 def serve(submit,stop):
     used={}
     from threading import Lock
     mutex=Lock()
-    class Internal(BaseHTTPRequestHandler):
+    class Internal(ResponseHandler):
         timeout=5
         def log_message(self,*args):pass
         def do_POST(self):
+            status, body, headers = self._prepare()
+            self.respond(status, body, headers)
+
+        def _prepare(self):
             try:
-                n=int(self.headers.get("Content-Length",0))
-                if self.path not in ("/rpc", "/pair") or not 1<=n<=2048:raise ValueError
-                data=self.rfile.read(n)
-                if KEY.is_symlink():raise ValueError
-                key=KEY.read_bytes()
+                n = int(self.headers.get("Content-Length", 0))
+                if self.path not in ("/rpc", "/pair") or not 1 <= n <= 2048:
+                    raise ValueError
+                data = self.rfile.read(n)
+                if len(data) != n or KEY.is_symlink():
+                    raise ValueError
+                key = KEY.read_bytes()
                 if self.path == "/pair":
                     encrypted = pairing.redeem(data, key)
-                    self.send_response(200)
-                    self.send_header("Content-Type","application/octet-stream")
-                    self.send_header("Cache-Control","no-store")
-                    self.send_header("Content-Length",str(len(encrypted)))
-                    self.end_headers()
-                    self.wfile.write(encrypted)
-                    return
+                    return 200, encrypted, {"Content-Type": "application/octet-stream",
+                                            "Cache-Control": "no-store"}
                 with mutex:
-                    req=authenticate(data,self.headers.get("X-Companion",""),key,used,int(time.time()))
-                if req.get("protocol")!=PROTOCOL: raise ValueError
-                answer="pong" if req.get("action")=="ping" else submit(req)
-                body=json.dumps(dict(protocol=PROTOCOL,result=answer,nonce=req["nonce"])).encode()
-            except (OSError,ValueError,TypeError,KeyError,OverflowError,UnicodeError):
-                self.send_error(403)
-                return
-            self.send_response(200)
-            self.send_header("Content-Type","application/json")
-            self.send_header("X-Companion",hmac.digest(key,body,"sha256").hex())
-            self.send_header("Content-Length",str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+                    req = authenticate(data, self.headers.get("X-Companion", ""),
+                                       key, used, int(time.time()))
+                if req.get("protocol") != PROTOCOL:
+                    raise ValueError
+            except (OSError, ValueError, TypeError, KeyError, OverflowError):
+                return 403, None, {}
+            answer = "pong" if req.get("action") == "ping" else submit(req)
+            body = json.dumps(dict(protocol=PROTOCOL, result=answer, nonce=req["nonce"])).encode()
+            return 200, body, {"Content-Type": "application/json",
+                               "X-Companion": hmac.digest(key, body, "sha256").hex()}
+
     with ThreadingHTTPServer(("0.0.0.0",8101),Internal) as http:
         http.timeout=0.5
         while not stop.is_set():http.handle_request()

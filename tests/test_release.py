@@ -2,6 +2,7 @@ import json
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -58,6 +59,7 @@ class Release(unittest.TestCase):
             first_start(root,data)
             self.assertEqual(json.loads((data/"bridge.json").read_text())["selected"],[])
 
+    @patch("protocol.VERSION", "0.6.0")
     def test_wire(self):
         data=signed_snapshot({"name":"ź","devices":{}},"abcd1234-st-companion",bytes(32))
         self.assertEqual(data["signature"],"0477788d3f510899daf8c89922c2fa1981ab9ffc886fba0bffce792741ed8413")
