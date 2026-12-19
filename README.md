@@ -12,7 +12,7 @@ Use Home Assistant OS with Supervisor on amd64 or aarch64. The app builds locall
 2. Install **ST Companion**. Note the app ID in its URL. It ends in `_st_companion`.
 3. Pair the app with Home Assistant as described below, then start the app.
 4. Open the app and choose **Device selection → Fetch devices**. Follow the Samsung sign-in link. Paste the complete localhost return URL only into the app's sign-in form within ten minutes, even if the browser reports that localhost cannot be reached. Treat that URL as a secret.
-5. Select devices, save, then install the [integration via HACS](https://github.com/andrzejmarek/ha-st-companion-integration#installation). Choose optional attributes from each device page.
+5. Select devices, save, then install the [integration via Marketplace or HACS](https://github.com/andrzejmarek/ha-st-companion-integration#installation). Choose optional attributes from each device page.
 
 ## Pairing
 
