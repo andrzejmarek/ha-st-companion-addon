@@ -6,7 +6,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "st_companion")]
-from pair import pair
+from pairing import Pairing, initialize
+from cryptography.fernet import Fernet
 from restore import first_start
 from protocol import signed_snapshot
 
@@ -14,16 +15,24 @@ from protocol import signed_snapshot
 class Release(unittest.TestCase):
     def test_pair_once(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            for name in (".storage","abcd1234_st_companion"):
-                (root/name).mkdir()
-            pair("abcd1234_st_companion",root,root)
-            a,b = [p/"st_companion.key" for p in root.iterdir()]
-            self.assertEqual(a.read_bytes(),b.read_bytes())
-            self.assertEqual(a.stat().st_mode & 0o777,0o600)
-            self.assertEqual(len(b.read_bytes()),32)
-            with self.assertRaises(FileExistsError):
-                pair("abcd1234_st_companion",root,root)
+            path=Path(tmp)/"st_companion.key"
+            initialize(path)
+            key=path.read_bytes()
+            initialize(path)
+            self.assertEqual(key,path.read_bytes())
+            self.assertEqual(path.stat().st_mode & 0o777,0o600)
+            p=Pairing()
+            f=Fernet(p.issue("local-st-companion").split(".")[1].encode())
+            request=f.encrypt(b"ST1?"+bytes(32))
+            with self.assertRaises(ValueError):
+                p.redeem(b"invalid", key)
+            self.assertEqual(f.decrypt(p.redeem(request,key)),b"ST1!"+bytes(32)+key)
+            with self.assertRaises(ValueError):
+                p.redeem(request,key)
+            p.issue("local-st-companion")
+            p.expires=0
+            with self.assertRaises(ValueError):
+                p.redeem(request,key)
 
     def test_restore(self):
         with tempfile.TemporaryDirectory() as tmp:

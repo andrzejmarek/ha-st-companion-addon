@@ -283,6 +283,12 @@ def panel(state,opts,status,busy,csrf,auth,preview,notice,route=''):
             lo,hi=LIMITS[k]
             return f'<ha-settings-row wrap-heading><span slot="heading">{labels[k]}</span><span slot="description">Domyślnie {DEFAULTS[k]} {unit} · zakres {lo}–{hi}</span><ha-input accessible-label="{labels[k]}" type="number" input-suffix="{unit}" required name="{k}" value="{opts[k]}" min="{lo}" max="{hi}"></ha-input></ha-settings-row>'
         fields=[setting(k) for k in labels]
+        result+=card("Parowanie z Home Assistant", f"""
+          <div class="card-content"><p>Wklej kod w kreatorze integracji ST Companion. Kod jest jednorazowy i wygasa po 5 minutach.</p>
+          <div id="pair-result" hidden><input readonly translate="no" aria-label="Kod parowania" autocomplete="off" spellcheck="false">
+          <ha-button type="button" appearance="plain" id="pair-copy">Kopiuj kod</ha-button></div>
+          <div role="status" id="pair-message"></div></div>""",
+          f'<ha-button type="button" id="pair-create" data-csrf="{csrf}" appearance="outlined">Wygeneruj kod</ha-button>')
         result+=card("Language / Język",'<ha-settings-row><span slot="heading">ST Companion</span><ha-button id="language" type="button" appearance="outlined" translate="no">English</ha-button></ha-settings-row>')
         result+=form+'<input type="hidden" name="action" value="settings">'
         result+=card("Częstotliwość odczytów",'<div class="card-content">Dodatek grupuje odczyty i daje pierwszeństwo pracującym urządzeniom oraz poleceniom.</div>'+"".join(fields[:5]))

@@ -231,3 +231,44 @@ if(picker){
  }
  if(pendingIds().length)setTimeout(syncIds,10000)
 }
+
+// Keep the one-time pairing code in this tab only, never in URLs or local storage.
+const create=document.querySelector('#pair-create')
+if(create){
+ const group=document.querySelector('#pair-result')
+ const field=group.querySelector('input')
+ const message=document.querySelector('#pair-message')
+ let expiry
+ function clearCode(){
+   clearTimeout(expiry)
+   group.hidden=true
+   field.value=''
+   message.textContent=''
+ }
+ window.addEventListener('pagehide',clearCode)
+ create.addEventListener('click',async()=>{
+   create.disabled=true
+   clearCode()
+   try{
+     const reply=await fetch('./',{method:'POST',headers:{'X-ST-Pair':'1'},
+       body:new URLSearchParams({action:'pair',csrf:create.dataset.csrf}),
+       cache:'no-store',redirect:'error',signal:AbortSignal.timeout(8000)})
+     if(!reply.ok)throw Error()
+     const code=await reply.text()
+     if(!/^(?:local|[0-9a-f]{8})-st-companion\.[A-Za-z0-9_-]{43}=$/.test(code))throw Error()
+     field.value=code
+     group.hidden=false
+     expiry=setTimeout(()=>{clearCode();message.textContent=tr('Kod wygasł. Wygeneruj nowy.')},300000)
+   }catch{message.textContent=tr('Nie udało się wygenerować kodu.')}
+   finally{create.disabled=false}
+ })
+ document.querySelector('#pair-copy').addEventListener('click',async()=>{
+   field.focus()
+   field.select()
+   try{
+     if(navigator.clipboard)await navigator.clipboard.writeText(field.value)
+     else if(!document.execCommand('copy'))throw Error()
+     message.textContent=tr('Skopiowano kod.')
+   }catch{message.textContent=tr('Skopiuj zaznaczony kod.')}
+ })
+}

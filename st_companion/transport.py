@@ -4,6 +4,7 @@ import json
 import re
 import time
 from protocol import PROTOCOL, KEY
+from pairing import pairing
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 
 
@@ -29,10 +30,19 @@ def serve(submit,stop):
         def do_POST(self):
             try:
                 n=int(self.headers.get("Content-Length",0))
-                if self.path!="/rpc" or not 1<=n<=2048:raise ValueError
+                if self.path not in ("/rpc", "/pair") or not 1<=n<=2048:raise ValueError
                 data=self.rfile.read(n)
                 if KEY.is_symlink():raise ValueError
                 key=KEY.read_bytes()
+                if self.path == "/pair":
+                    encrypted = pairing.redeem(data, key)
+                    self.send_response(200)
+                    self.send_header("Content-Type","application/octet-stream")
+                    self.send_header("Cache-Control","no-store")
+                    self.send_header("Content-Length",str(len(encrypted)))
+                    self.end_headers()
+                    self.wfile.write(encrypted)
+                    return
                 with mutex:
                     req=authenticate(data,self.headers.get("X-Companion",""),key,used,int(time.time()))
                 if req.get("protocol")!=PROTOCOL: raise ValueError

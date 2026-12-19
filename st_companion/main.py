@@ -10,6 +10,8 @@ from schedule import schedule,batch
 from transport import serve
 from protocol import publishable
 from restore import first_start
+import socket
+from pairing import pairing, initialize
 from refresh import collect, due
 from live import Updates
 updates = Updates()
@@ -664,6 +666,15 @@ class Handler(BaseHTTPRequestHandler):
             fields=parse_qs(self.rfile.read(size).decode(),max_num_fields=2500)
             if fields.get("csrf")!=[csrf]: return self.send_error(403)
             action=fields["action"][0]
+            if action=="pair" and self.headers.get("X-ST-Pair")=="1":
+                code = pairing.issue(socket.gethostname().lower().replace("_","-")).encode()
+                self.send_response(200)
+                self.send_header("Content-Type","text/plain")
+                self.send_header("Cache-Control","no-store")
+                self.send_header("Content-Length",str(len(code)))
+                self.end_headers()
+                self.wfile.write(code)
+                return
             with lock:
                 handle(action,fields)
                 wake.set()
@@ -677,6 +688,7 @@ class Handler(BaseHTTPRequestHandler):
 if __name__=="__main__":
     os.umask(0o077)
     first_start()
+    initialize()
     (data/"cli").mkdir(exist_ok=True)
     opts=json.loads((data/"options.json").read_text())
     path=data/"bridge.json"

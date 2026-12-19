@@ -7,7 +7,8 @@ import socket
 
 VERSION = "0.6.0"
 PROTOCOL = 1
-KEY = Path("/config/st_companion.key")
+IMPORTED = Path("/config/st_companion.key")
+KEY = IMPORTED if IMPORTED.exists() else Path("/data/st_companion.key")
 HOST = re.compile(r"(?:local|[0-9a-f]{8})-st-companion")
 
 

@@ -275,5 +275,14 @@
   "Trwa potwierdzanie stanu. Nie wysłano żądania.": "Verifying state. No request sent.",
   "Zaloguj się ponownie przez pobranie listy.": "Fetch devices to sign in again.",
   "Dane mają mniej niż 30 sekund. Pominięto odczyt.": "Data is less than 30 seconds old. Read skipped.",
-  "Nie wykonano operacji. Sprawdź argumenty, sesję i ważność potwierdzenia.": "Operation failed. Check arguments, session and confirmation expiry."
+  "Nie wykonano operacji. Sprawdź argumenty, sesję i ważność potwierdzenia.": "Operation failed. Check arguments, session and confirmation expiry.",
+  "Parowanie z Home Assistant": "Pair with Home Assistant",
+  "Wklej kod w kreatorze integracji ST Companion. Kod jest jednorazowy i wygasa po 5 minutach.": "Paste the code into the ST Companion integration setup. The code works once and expires in 5 minutes.",
+  "Kod parowania": "Pairing code",
+  "Kopiuj kod": "Copy code",
+  "Wygeneruj kod": "Generate code",
+  "Kod wygasł. Wygeneruj nowy.": "Code expired. Generate a new one.",
+  "Skopiowano kod.": "Code copied.",
+  "Nie udało się wygenerować kodu.": "Could not generate a code.",
+  "Skopiuj zaznaczony kod.": "Copy the selected code."
 }
