@@ -1,0 +1,11 @@
+{
+  "name": "st-companion",
+  "dependencies": {
+    "@home-assistant/webawesome": "3.14.0-ha.2",
+    "@mdi/js": "7.4.47",
+    "esbuild": "^0.25.12",
+    "lit": "3.3.3",
+    "memoize-one": "6.0.0",
+    "tinykeys": "4.0.0"
+  }
+}

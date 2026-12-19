@@ -1,0 +1,19 @@
+name: ST Companion
+version: "0.6.0"
+slug: st_companion
+description: Monitor and control selected SmartThings devices in Home Assistant.
+url: https://github.com/andrzejmarek/ha-st-companion-addon
+arch: [amd64, aarch64]
+startup: application
+boot: auto
+init: false
+ingress: true
+ingress_port: 8099
+panel_icon: mdi:devices
+map:
+  - type: share
+    read_only: false
+  - type: addon_config
+    read_only: true
+options: {}
+schema: {}
