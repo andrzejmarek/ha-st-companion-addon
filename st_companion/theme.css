@@ -86,3 +86,18 @@ main:has(.setup),main:has(.login){max-width:720px}
 .login time{font-weight:var(--ha-font-weight-medium);color:var(--primary-text-color)}
 .login ha-input{width:100%}
 main>form:has([value="setup_start"]){margin:-8px 0 16px}
+.health .reading,.st-command{font-variant-numeric:tabular-nums}
+.st-version,.st-command small,.st-times{font-size:var(--ha-font-size-s);color:var(--secondary-text-color)}
+.st-command,.st-legacy{border-top:1px solid var(--divider-color)}
+.st-command summary,.st-legacy summary{cursor:pointer;padding:var(--ha-space-3) var(--ha-space-4)}
+.st-command summary{display:grid;grid-template-columns:1fr minmax(0,40%) 12px;gap:var(--ha-space-3);align-items:center}
+.st-command summary::-webkit-details-marker{display:none}
+.st-command summary::after{content:"";width:7px;height:7px;border:solid var(--secondary-text-color);border-width:0 2px 2px 0;transform:rotate(45deg)}
+.st-command[open] summary::after{transform:rotate(225deg)}
+.st-result{text-align:end}
+.st-times{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,165px),1fr));gap:var(--ha-space-2);padding:0 var(--ha-space-4) var(--ha-space-4)}
+.health{align-items:stretch}
+ha-list-base.st-metrics{display:grid}
+#pair-result p{flex-basis:100%;margin:0}
+#pair-message:not(:empty){padding:0 var(--ha-space-4) var(--ha-space-3)}
+#language{width:205px;max-width:60%;flex:0 1 auto}

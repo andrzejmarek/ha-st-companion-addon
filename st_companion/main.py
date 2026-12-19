@@ -6,6 +6,7 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit, urlencode
 from controls import build,prepare,outcome
+from diagnostics import prune, remember, sample
 from schedule import schedule,batch
 from transport import ResponseHandler, serve
 from protocol import publishable
@@ -67,7 +68,7 @@ def public(k):
     return item
 
 def save(persist=True):
-    if persist:
+    if prune(state, time.time()) or persist:
         write(data/"bridge.json",state)
     version = updates.new_version()
     write(snapshot,publishable(dict(version=version, watch_cancel=True, sign_in_required=not connected(state), status=status, time=int(time.time()), calls=state.get("calls",0),
@@ -191,7 +192,11 @@ def record(op,result):
     key=op["key"]
     entry=dict(time=int(time.time()),device=state["catalog"][key]["name"],
                command=op["cmd"]["command"],component=op["cmd"]["component"],
-               result=result,origin="HA" if "control" in op else "Panel")
+               result=result,origin=op.get("origin") or ("HA" if op.get("control") else "Panel"))
+    if op.get("label"):
+        entry["label"]=op["label"]
+    if "reads" in op:
+        entry["reads"]=op["reads"]
     if "delay_ms" in op:
         entry.update(delay_ms=op["delay_ms"], reads=op.get("reads", 0))
     if op.get("timing"):
@@ -202,8 +207,9 @@ def record(op,result):
     if op.get("control") == "main.lamp" and op.get("ticket"):
         entry["target"] = op["value"]
         state.setdefault("receipts", {})[key] = dict(ticket=op["ticket"], result=result)
-    state["last_command"]=entry
-    state["history"]=[entry,*state.get("history",[])][:20]
+    if not op.get("ref"):
+        op["ref"]=secrets.token_hex(12)
+    remember(state,entry,op["ref"])
 
 def validate(req, now):
     """Build the command from the current profile, also after a queued read."""
@@ -227,7 +233,7 @@ def validate(req, now):
     except (ValueError, TypeError, KeyError):
         return "invalid"
     return dict(kind="send", key=key, cmd=cmd, control=req["control"],
-                value=req["value"], previous=spec.get("observed"))
+                value=req["value"], previous=spec.get("observed"), label=spec.get("label"))
 
 def is_lamp(op):
     return (op.get("control") == "main.lamp" and type(op["value"]) is bool
@@ -423,6 +429,7 @@ def cycle():
         busy=True
         status="login" if signing_in else ("sending" if op and op["kind"]=="send" else "reading")
         state["calls"]+=1
+    elapsed=None
     try:
         with lock:
             save()
@@ -449,15 +456,13 @@ def cycle():
                 if previous and active_lamp:
                     record(previous, "superseded")
                 delay = verification_delay(op["key"]) if active_lamp else 4000
-                if active_lamp:
-                    op["delay_ms"] = delay
+                op["delay_ms"] = delay
                 record(op,"sent")
                 state["cache"].get(op["key"],{})["next"]=time.time() + delay / 1000
-                state.setdefault("checks",{})[op["key"]]={k:op.get(k) for k in ("control","value","previous","key","timing","begin_ms","sent_ms","ticket")}
+                state.setdefault("checks",{})[op["key"]]={k:op.get(k) for k in ("control","value","previous","key","timing","begin_ms","sent_ms","ticket","ref","label")}
                 state["checks"][op["key"]]["cmd"]={a:op["cmd"][a] for a in ("component","command")}
                 state["checks"][op["key"]]["at"]=now
-                if active_lamp:
-                    state["checks"][op["key"]]["delay_ms"] = delay
+                state["checks"][op["key"]]["delay_ms"] = delay
             elif scan:
                 updated=catalog(rows)
                 if state["selected"] and not updated: raise Failure("empty_catalog")
@@ -476,7 +481,6 @@ def cycle():
                 notice="Zaktualizowano listę urządzeń."
                 state["selected"]=[k for k in state["selected"] if k in state["catalog"]]
             else:
-                state["last_read"] = dict(time=now, count=len(ids), duration=elapsed)
                 found={r["deviceId"]:r for r in rows}
                 for key in ids:
                     row=found.get(key)
@@ -496,7 +500,7 @@ def cycle():
                         metrics["wait"] = metrics.get("wait", 0) + max(0, started_ms-check["sent_ms"])
                         metrics["read"] = metrics.get("read", 0) + elapsed
                     if not parts or health=="OFFLINE":
-                        if check and check["control"]:record(check,"unknown")
+                        if check:record(check,"unknown")
                         state["cache"][key]=dict(meta,parts={},next=now+opts.get("offline_minutes",15)*60,seen=now,offline=True)
                         continue
                     controls=build(row,state["catalog"][key])
@@ -519,6 +523,7 @@ def cycle():
                             continue
                         if check["control"] is None:check.pop("control")
                         record(check,result)
+                state["last_read"] = dict(time=now, count=len(ids), duration=elapsed)
                 if requested: notice="Zakończono odczyt · liczba urządzeń: "+str(len(ids))
             if technical["log_level"] == "info":
                 print("SmartThings", "sign-in" if signing_in else "scan" if scan else op["kind"] if op else "read", elapsed, "ms")
@@ -569,6 +574,8 @@ def cycle():
             busy=False
             login_pending=False
             active_lamp=None
+            if elapsed is not None and not scan and not op:
+                sample(state,time.time(),elapsed,status=="ok")
             try:
                 save()
             finally:
@@ -753,7 +760,8 @@ def handle(action,fields):
             cmd=command(meta,state["definitions"],index,fields["cmd"][0],raw)
             preview=dict(cmd=cmd,key=key,expires=now+60,nonce=secrets.token_hex(16))
     elif action=="send" and preview and preview["nonce"]==key and preview["key"] in state["selected"] and now<preview["expires"]:
-        operation=dict(kind="send",key=preview["key"],cmd=preview["cmd"])
+        operation=dict(kind="send",key=preview["key"],cmd=preview["cmd"],
+                       queued_at=time.monotonic(),begin_ms=round(time.time()*1000))
         preview=None
     else: raise ValueError
     save()
@@ -841,6 +849,9 @@ if __name__=="__main__":
         server.timeout=0.5
         worker_thread=threading.Thread(target=worker,daemon=True)
         worker_thread.start()
+        from supervisor import announce, listen
+        for target in (listen, announce):
+            threading.Thread(target=target, daemon=True).start()
         print("ST Companion ready on ingress")
         while not stopping.is_set():
             server.handle_request()

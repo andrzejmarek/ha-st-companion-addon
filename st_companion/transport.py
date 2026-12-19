@@ -4,7 +4,7 @@ import json
 import re
 import time
 from protocol import PROTOCOL, KEY
-from pairing import pairing
+from pairing import automatic, pairing
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 
 
@@ -54,14 +54,15 @@ def serve(submit,stop):
         def _prepare(self):
             try:
                 n = int(self.headers.get("Content-Length", 0))
-                if self.path not in ("/rpc", "/pair") or not 1 <= n <= 2048:
+                if self.path not in ("/rpc", "/pair", "/pair-auto") or not 1 <= n <= 2048:
                     raise ValueError
                 data = self.rfile.read(n)
                 if len(data) != n or KEY.is_symlink():
                     raise ValueError
                 key = KEY.read_bytes()
-                if self.path == "/pair":
-                    encrypted = pairing.redeem(data, key)
+                if self.path in ("/pair", "/pair-auto"):
+                    channel = automatic if self.path == "/pair-auto" else pairing
+                    encrypted = channel.redeem(data, key)
                     return 200, encrypted, {"Content-Type": "application/octet-stream",
                                             "Cache-Control": "no-store"}
                 with mutex:

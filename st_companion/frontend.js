@@ -11,9 +11,8 @@ import {
  mdiSoundbar,mdiClockOutline,mdiPlaylistCheck,mdiProgressClock,mdiFlashOutline,mdiVideoInputHdmi
 } from '@mdi/js'
 import '@home-assistant/webawesome/dist/components/progress-bar/progress-bar.js'
-import {lang,locale,tr,localize,languageButton} from './language.js'
+import {lang,locale,tr,localize,languageSelect} from './language.js'
 localize(document)
-languageButton()
 const dark=matchMedia('(prefers-color-scheme: dark)')
 const root=document.documentElement
 // Safari may not enumerate inherited custom properties in computed style.
@@ -152,6 +151,7 @@ narrow.addEventListener('change',layout)
 let edited=false
 document.addEventListener('input',e=>{if(e.target.closest('form'))edited=true})
 document.addEventListener('change',e=>{if(e.target.closest('form'))edited=true})
+languageSelect()
 const search=document.querySelector('#search')
 if(search)search.addEventListener('input',()=>{
  for(const row of document.querySelectorAll('.device'))row.hidden=!row.textContent.toLowerCase().includes(String(search.value ?? '').trim().toLowerCase())
@@ -197,7 +197,10 @@ async function syncLive(){
     if(!document.querySelector('[data-live]')){if(!edited)location.reload();return}
     localize(live)
     decorate(live)
-    document.querySelector('[data-live]').replaceWith(live)
+    const previous=document.querySelector('[data-live]')
+    const expanded=new Set([...previous.querySelectorAll('details[open][data-entry]')].map(el=>el.dataset.entry))
+    for(const entry of live.querySelectorAll('details[data-entry]'))entry.open=expanded.has(entry.dataset.entry)
+    previous.replaceWith(live)
     document.querySelector('#lost')?.remove()
   }else if(page.querySelector('[name=url]'))location.reload()
  }catch{

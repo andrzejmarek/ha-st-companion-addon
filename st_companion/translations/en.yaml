@@ -1,10 +1,10 @@
 configuration:
   cli_timeout_seconds:
-    name: "CLI timeout (seconds)"
-    description: "Maximum time for a regular SmartThings request, from 20 to 70 seconds."
+    name: "CLI timeout (s)"
+    description: "20 to 70 seconds."
   login_timeout_minutes:
-    name: "Samsung sign-in timeout (minutes)"
-    description: "Time to finish sign-in, from 2 to 10 minutes. Open the web interface to sign in."
+    name: "Samsung sign-in timeout (min)"
+    description: "2 to 10 minutes."
   log_level:
     name: "Log level"
-    description: "Info also records successful operations and duration. No command bodies or sign-in links."
+    description: "Info also logs the duration of successful operations."

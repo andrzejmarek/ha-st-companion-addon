@@ -1,28 +1,42 @@
 import english from './en.json'
 
 const pref='st_companion.language'
-function detect(){
- try{
-   const choice=localStorage.getItem(pref)
-   if(['en','pl'].includes(choice))return choice
- }catch{}
- try{
-   const ha=parent.document.documentElement.lang
-   if(ha)return ha.startsWith('pl')?'pl':'en'
- }catch{}
- return navigator.language.startsWith('pl')?'pl':'en'
+const languages={
+ pl:{name:'Polski',locale:'pl-PL',messages:{}},
+ en:{name:'English',locale:'en-GB',messages:english}
 }
-export const lang=detect()
-export const locale=lang==='pl'?'pl-PL':'en-GB'
+const supported=code=>Object.hasOwn(languages,code)
+function preference(){
+ try{
+   const value=localStorage.getItem(pref)
+   if(supported(value))return value
+ }catch{}
+ return 'auto'
+}
+function detect(){
+ const candidates=[]
+ try{
+   if(parent!==window)candidates.push(parent.document.documentElement.lang)
+ }catch{}
+ candidates.push(...(navigator.languages||[]),navigator.language)
+ for(const tag of candidates){
+   const code=tag?.toLowerCase().split(/[-_]/)[0]
+   if(supported(code))return code
+ }
+ return 'en'
+}
+const selection=preference()
+export const lang=selection==='auto'?detect():selection
+export const {locale,messages}=languages[lang]
 document.documentElement.lang=lang
 
 // Translate interface text only. Never rewrite form values, device labels,
 // identifiers, capability names, command JSON or raw SmartThings attributes.
-const terms=Object.keys(english).sort((a,b)=>b.length-a.length)
+const terms=Object.keys(messages).sort((a,b)=>b.length-a.length)
 const escapeRE=s=>s.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')
 const phrase=new RegExp('(?<![\\p{L}\\p{N}_])('+terms.map(escapeRE).join('|')+')(?![\\p{L}\\p{N}_])','gu')
 export function tr(s){
- return lang==='pl'?s:s.replace(phrase,key=>english[key])
+ return lang==='pl'?s:s.replace(phrase,key=>messages[key])
 }
 export function localize(root){
  if(lang==='pl')return
@@ -40,14 +54,42 @@ export function localize(root){
    }
  }
 }
-export function languageButton(){
- const button=document.querySelector('#language')
- if(!button)return
- button.textContent=lang==='pl'?'English':'Polski'
- button.addEventListener('click',()=>{
+export function languageSelect(){
+ const select=document.querySelector('#language')
+ if(!select)return
+ select.options=[{value:'auto',label:tr('Automatycznie')},
+    ...Object.entries(languages).map(([value,{name}])=>({value,label:name}))]
+ select.value=selection
+ select.addEventListener('selected',event=>{
+   const value=event.detail.value
+   if(value!=='auto'&&!supported(value))return
+   if(value===selection)return
+   // Only numeric polling fields can be restored. Never cache codes or account data.
+   const inputs=[...document.querySelectorAll('form ha-input[type=number][name]')]
+   const dirty=inputs.filter(field=>String(field.value)!==field.getAttribute('value'))
    try{
-     localStorage.setItem(pref,lang==='pl'?'en':'pl')
+     if(dirty.length){
+       sessionStorage.setItem(pref+'.draft',JSON.stringify(dirty.map(f=>[f.getAttribute('name'),f.value])))
+     }
+     if(value==='auto')localStorage.removeItem(pref)
+     else localStorage.setItem(pref,value)
      location.reload()
-   }catch{button.disabled=true}
+   }catch{
+     select.value=selection
+     select.helper=tr('Nie udało się zapisać ustawień.')
+   }
  })
+ try{
+   const draft=sessionStorage.getItem(pref+'.draft')
+   if(!draft)return
+   sessionStorage.removeItem(pref+'.draft')
+   const values=new Map(JSON.parse(draft))
+   for(const field of document.querySelectorAll('form ha-input[type=number][name]')){
+     const name=field.getAttribute('name')
+     if(values.has(name)){
+       field.value=values.get(name)
+       field.dispatchEvent(new Event('input',{bubbles:true}))
+     }
+   }
+ }catch{}
 }

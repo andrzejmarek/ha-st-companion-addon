@@ -5,14 +5,17 @@ DEFAULTS=dict(idle_minutes=5,on_seconds=60,active_seconds=30,final_seconds=15,
               offline_minutes=15,backoff_minutes=60,daily_budget=300,sensor_minutes=10)
 LIMITS=dict(idle_minutes=(1,1440),on_seconds=(30,3600),active_seconds=(15,3600),
             final_seconds=(15,600),offline_minutes=(5,1440),backoff_minutes=(60,1440),
-            daily_budget=(30,2000),sensor_minutes=(1,1440))
+            daily_budget=(30,None),sensor_minutes=(1,1440))
 LABELS=["Spoczynek · min","Włączone · s","Praca · s","Ostatnie 5 min · s",
         "Offline · min","Przerwa po 429 · min","Budżet CLI na dobę","Czujniki TV · min"]
 SENSITIVE=re.compile(r"password|credential|secret|token|privatekey|accesskey|pincode|passcode|authorization|streamurl|bearer |https?://[^ ]*[?&](sig|key|auth)=|wifiPassword",re.I)
 
 def settings(fields):
     values={k:int(fields[k][0]) for k in DEFAULTS}
-    if not all(lo<=values[k]<=hi for k,(lo,hi) in LIMITS.items()):
+    # Keep the counter exact across Python, JSON and the browser.
+    if values["daily_budget"].bit_length()>53:
+        raise ValueError
+    if not all(lo<=values[k] and (hi is None or values[k]<=hi) for k,(lo,hi) in LIMITS.items()):
         raise ValueError
     return values
 

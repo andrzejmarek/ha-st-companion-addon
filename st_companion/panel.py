@@ -1,7 +1,7 @@
 from datetime import datetime,timezone
 from html import escape
 import json,time,re
-from controls import FAMILIES
+from controls import FAMILIES, MODE
 from pathlib import Path
 from features import selectable
 from protocol import VERSION
@@ -41,12 +41,54 @@ def picker(state,key,ids,form):
     return body
 
 from features import DEFAULTS,LIMITS
+from diagnostics import summary as timing_summary, COMMAND_LIMIT, READ_LIMIT
 
 def esc(value):
     return escape(str(value))
 
 from profiles import normalized,profile
-NAMES={"mode":"Stan","phase":"Etap","end":"Planowane zakończenie","progress":"Postęp","remaining":"Pozostały czas","program":"Program","illuminance":"Natężenie światła","brightness":"Poziom jasności","detected":"Wykrycie dźwięku","listening":"Detekcja dźwięku","door":"Drzwi","auto_open":"Automatyczne otwieranie","child_lock":"Blokada rodzicielska","lamp":"Oświetlenie","microwave":"Moc mikrofal","temperature":"Temperatura","target":"Temperatura zadana","volume":"Głośność","power":"Zasilanie","remote":"Smart Control","source":"Źródło","mute":"Wyciszenie","playback":"Odtwarzanie","sound":"Poziom dźwięku","watts":"Pobór mocy","humidity":"Wilgotność","channel":"Kanał","rpm":"Wirowanie","rinses":"Płukania","dry_level":"Poziom suszenia","water_temp":"Temperatura wody"}
+NAMES={
+    "mode": "Stan pracy",
+    "phase": "Etap programu",
+    "end": "Przewidywane zakończenie",
+    "progress": "Postęp według urządzenia",
+    "remaining": "Szacowany czas do końca",
+    "program": "Wybrany program",
+    "illuminance": "Natężenie oświetlenia",
+    "brightness": "Jasność względna",
+    "detected": "Wykryto dźwięk",
+    "listening": "Funkcja wykrywania dźwięku",
+    "door": "Drzwi",
+    "auto_open": "Automatyczne otwieranie po cyklu",
+    "child_lock": "Blokada rodzicielska",
+    "lamp": "Stan oświetlenia",
+    "microwave": "Ustawiona moc mikrofal",
+    "temperature": "Temperatura w komorze",
+    "target": "Temperatura zadana",
+    "volume": "Głośność",
+    "power": "Zasilanie",
+    "remote": "Zezwolenie na zdalne sterowanie",
+    "source": "Źródło",
+    "mute": "Wyciszenie",
+    "playback": "Odtwarzanie",
+    "sound": "Poziom ciśnienia akustycznego",
+    "watts": "Pobór mocy",
+    "humidity": "Wilgotność względna",
+    "channel": "Kanał",
+    "rpm": "Ustawienie wirowania",
+    "rinses": "Ustawiona liczba płukań",
+    "dry_level": "Ustawiony poziom suszenia",
+    "water_temp": "Ustawienie temperatury wody"
+}
+PROFILE_NAMES={
+    ("light","mode"):"Dostępność pomiaru",
+    ("audio","mode"):"Stan detekcji dźwięku",
+    ("audio","power"):"Zasilanie czujnika",
+}
+
+def reading_name(kind,key):
+    return PROFILE_NAMES.get((kind,key),NAMES.get(key,key))
+
 TYPES=FAMILIES
 RESULTS={"rechecking":"Ponowny odczyt po rozbieżności","superseded":"Zastąpiono nowszym ustawieniem","denied":"Samsung odmówił wykonania","sent":"Wysłano · oczekiwanie na odczyt","matched":"Stan zgodny","different":"Stan różni się od oczekiwanego","unknown":"Brak potwierdzenia stanu","authorization":"Odmowa dostępu","cli_error":"Błąd CLI","unconfirmed":"Brak potwierdzenia wysyłki","timeout":"Przekroczono czas","429":"Limit Samsunga"}
 DOMAINS={"switch":"Przełącznik","select":"Lista wyboru","button":"Przycisk","number":"Wartość liczbowa","light":"Światło","media_player":"Odtwarzacz"}
@@ -100,44 +142,84 @@ def controls_card(item,ids):
         content+='<div class="card-content">Moc mikrofal dostępna tylko do odczytu. Urządzenie nie podało dozwolonych wartości.</div>'
     return card("Sterowanie w Home Assistant",content,device_link(ids))
 
-def diagnostics(state):
-    text='<ha-list-base>'
-    if read := state.get("last_read"):
-        text+=row("Ostatni odczyt CLI",f'{stamp(read["time"])} · Liczba urządzeń {int(read["count"])}',f'{int(read["duration"])} ms',"cloud")
-    if delivery := state.get("delivery"):
-        text+=row("Odbiór przez Home Assistant",stamp(delivery[0]),f'{int(delivery[1])} ms',"devices")
-    else:
-        text+=row("Odbiór przez Home Assistant","Oczekiwanie na potwierdzenie")
-    for key in state["selected"]:
-        if "main.lamp" in state["cache"].get(key,{}).get("controls",{}):
-            ms=state.get("lamp_delay_ms",{}).get(key,500)
-            text+=row('<span translate="no">'+title(state["catalog"][key])+'</span>',"Przerwa przed sprawdzeniem światła",f'{int(ms)} ms',"lamp")
-    text+='</ha-list-base><p>Pomiar obejmuje komunikację z CLI i HA. Fizyczna reakcja sprzętu może nastąpić wcześniej lub później.</p>'
-    return card("Czasy odpowiedzi",text)
+def duration(ms):
+    return "—" if ms is None else f"{int(ms)} ms"
 
-def timing_line(row):
-    labels = (("queue","Kolejka"), ("send","Wysyłka CLI"), ("wait","Oczekiwanie"),
-              ("read","Odczyt CLI"), ("total","Razem w dodatku"))
-    values = row.get("timing", {})
-    fields = [f"{label} {int(values[k])} ms" for k,label in labels if k in values]
-    if "delay_ms" in row:
-        fields.append(f'Planowana przerwa {int(row["delay_ms"])} ms')
-        fields.append(f'Liczba odczytów {int(row.get("reads", 0))}')
-    return "<small>" + " · ".join(fields) + "</small>" if fields else ""
+
+def diagnostics(state):
+    now=time.time()
+    read=state.get("last_read")
+    text='<ha-list-base>'
+    if read:
+        sub=f'{stamp(read["time"])} · Liczba urządzeń {int(read["count"])}'
+        text+=row("Ostatni odczyt CLI",sub,duration(read["duration"]),"cloud")
+    else:
+        text+=row("Ostatni odczyt CLI","Brak danych",glyph="cloud")
+    delivery=state.get("delivery")
+    if received(state,now):
+        text+=row("Ostatnie potwierdzenie HA",stamp(delivery[0]),duration(delivery[1]),"devices")
+    else:
+        text+=row("Brak potwierdzenia HA",stamp(delivery[0]) if delivery else "",glyph="devices")
+    text+='</ha-list-base><p>HA potwierdza też odbiór danych z pamięci dodatku.</p>'
+    return card("Synchronizacja",text)
+
+
+def measurements(state):
+    reads,commands=timing_summary(state,time.time())
+    def metric(name,scope,values,icon_name):
+        count,total,ms=values
+        return row(name,f"{count} / {total} · {scope}",duration(ms),icon_name)
+    text='<ha-list-base class="columns st-metrics">'
+    text+=metric("Udane odczyty CLI",f"24 h · maks. {READ_LIMIT} prób",reads,"cloud")
+    text+=metric("Potwierdzone polecenia",f"7 dni · maks. {COMMAND_LIMIT} prób",commands,"commands")
+    text+='</ha-list-base><p>Czas od przyjęcia polecenia do odczytu zgodnego stanu.</p>'
+    return card("Mediana czasu odpowiedzi",text)
+
+
+def timing_line(entry):
+    labels=(("queue","Kolejka"),("send","Wysyłka CLI"),("wait","Oczekiwanie"),
+            ("read","Odczyt CLI"),("total","Razem w dodatku"))
+    values=entry.get("timing",{})
+    items=[(label,duration(values[k])) for k,label in labels if k in values]
+    if "delay_ms" in entry:
+        items.append(("Planowana przerwa",duration(entry["delay_ms"])))
+    if "reads" in entry:
+        items.append(("Liczba odczytów",str(int(entry["reads"]))))
+    return '<div class="st-times">'+''.join(f'<span>{label} {val}</span>' for label,val in items)+'</div>'
 
 
 def history(state):
     rows=state.get("history",[])
-    text='<ha-list-base>'
-    if not rows:text+=row("Brak poleceń")
+    text=""
+    legacy=[]
     for r in rows:
-        label=("Włącz światło" if r["target"] else "Wyłącz światło") if "target" in r else r["command"]
-        sub=f'{stamp(r["time"])} · {esc(r["origin"])} · {esc(r["component"])}{timing_line(r)}'
-        text+=row('<span translate="no">'+esc(r["device"])+'</span> · '+esc(label),sub,esc(RESULTS.get(r["result"],r["result"])),"commands")
-    return card("Ostatnie polecenia",text+'</ha-list-base>')
+        label=r.get("label") or r["command"]
+        if "target" in r:
+            label="Włącz światło" if r["target"] else "Wyłącz światło"
+        elif label.startswith("Uruchom ·"):
+            label="Uruchom"
+        component=r["component"]
+        sub=stamp(r["time"])+" · "+esc(r["origin"])
+        if component!="main":
+            sub+=" · "+("Druga komora" if component=="cavity-01" else esc(component))
+        result=esc(RESULTS.get(r["result"],r["result"]))
+        if "ref" not in r:
+            legacy.append(row(esc(r["device"])+" · "+esc(label),sub,result))
+            continue
+        total=r.get("timing",{}).get("total")
+        elapsed=duration(total) if total is not None and r["result"]!="rechecking" else ""
+        text+=f'<details class="st-command" data-entry="{esc(r["ref"])}"><summary>'
+        text+=f'<span><span translate="no">{esc(r["device"])}</span> · {esc(label)}<small>{sub}</small></span>'
+        text+=f'<span class="st-result">{result}<small>{elapsed}</small></span></summary>'
+        text+=timing_line(r)+'</details>'
+    if not text:
+        text='<div class="card-content">Brak poleceń</div>'
+    if legacy:
+        text+='<details class="st-legacy" data-entry="legacy"><summary>Starsze zdarzenia poza statystyką</summary><ha-list-base>'+"".join(legacy)+'</ha-list-base></details>'
+    return card("Ostatnie polecenia",text)
 
 UNITS={"temperature":"°C","target":"°C","illuminance":"lx","microwave":"W","sound":"dB","progress":"%","volume":"%","remaining":"min","watts":"W","humidity":"%"}
-PL={"on":"Włączone","off":"Wyłączone","ready":"Gotowy","stop":"Zatrzymano","run":"W trakcie","running":"W trakcie","active":"Aktywny","idle":"Bezczynny","paused":"Wstrzymano","pause":"Wstrzymano","detected":"Wykryto dźwięk","noSound":"Cisza","disabled":"Detekcja wyłączona","eco":"Eco","unknown":"Brak odczytu","online":"Online","muted":"Wyciszony","unmuted":"Dźwięk włączony","wash":"Mycie","dry":"Suszenie","rinse":"Płukanie","finish":"Zakończono"}
+PL={"on":"Włączone","off":"Wyłączone","ready":"Gotowy","stop":"Zatrzymano","run":"W trakcie","running":"W trakcie","active":"Aktywny","idle":"Bezczynny","paused":"Wstrzymano","pause":"Wstrzymano","detected":"Wykryto dźwięk","noSound":"Nie wykryto dźwięku","disabled":"Detekcja wyłączona","eco":"Eco","unknown":"Brak odczytu","online":"Online","muted":"Wyciszony","unmuted":"Dźwięk włączony","wash":"Mycie","dry":"Suszenie","rinse":"Płukanie","finish":"Zakończono"}
 
 def attribute_unit(count):
     if count==1:return "atrybut"
@@ -155,8 +237,12 @@ def stamp(value):
 def display(k,v):
     if v is None or v=="":return "—"
     if k=="end":return stamp(v)
+    if k=="program":return esc(MODE.get(str(v),v))
+    if k=="phase" and v=="prewash":return "Mycie wstępne"
+    if k=="phase" and v=="idle":return "Brak aktywnego etapu"
+    if k=="remote":return "Dozwolone" if v else "Niedozwolone"
     if isinstance(v,bool):
-        return {"detected":("Cisza","Wykryto dźwięk"),"door":("Zamknięte","Otwarte"),"child_lock":("Odblokowana","Zablokowana")}.get(k,("Wyłączone","Włączone"))[v]
+        return {"detected":("Nie wykryto dźwięku","Wykryto dźwięk"),"door":("Zamknięte","Otwarte"),"child_lock":("Odblokowana","Zablokowana")}.get(k,("Wyłączone","Włączone"))[v]
     return esc(PL.get(str(v),v))+(" "+UNITS[k] if k in UNITS else "")
 
 def summary(item):
@@ -244,11 +330,12 @@ def panel(state,opts,status,busy,csrf,auth,preview,notice,route=''):
             if linked:
                 choices += action("next","Dalej",style="main")
             result += card("SmartThings",intro,choices)
+            result += '<ha-select id="language" label="Język panelu"></ha-select>'
         if step == 5:
             done = summary_ready(state, time.time())
             info = (row("SmartThings", value="Połączono" if linked else "Wymagane logowanie", glyph="cloud")
                     + row("Wybrane urządzenia", value=str(len(selected)), glyph="devices")
-                    + row("Ostatni udany odczyt", value=stamp(state.get("last_ok")))
+                    + row("Ostatnia udana operacja", value=stamp(state.get("last_ok")))
                     + row("Home Assistant", value="Połączono" if received(state,time.time()) else "Brak potwierdzenia"))
             choices = action("complete","Zakończ",style="main") if done else action("refresh","Odśwież wszystko","all",style="main")
             result += card("Konfiguracja zakończona" if done else "Oczekiwanie na dane",
@@ -278,7 +365,7 @@ def panel(state,opts,status,busy,csrf,auth,preview,notice,route=''):
             links=card("Home Assistant",links+"</ha-list-nav>",device_link(ids))
             parts=[]
             for part,vals in item.get("parts",{}).items():
-                lines="".join(row(esc(NAMES.get(k,k)),esc(ids.get("#"+part+"."+k,"")),display(k,v),k) for k,v in vals.items())
+                lines="".join(row(esc(reading_name(item["profile"],k)),esc(ids.get("#"+part+"."+k,"")),display(k,v),k) for k,v in vals.items())
                 parts.append(card("Czujniki" if part=="main" else "Druga komora",'<ha-list-base>'+lines+'</ha-list-base>'))
             if not parts:parts=[card("Czujniki",'<div class="card-content">Brak bieżących odczytów urządzenia.</div>')]
             return result+'<div class="columns" data-live><div>'+name+links+'</div>'+"".join(parts)+'</div></main></body></html>'
@@ -329,52 +416,68 @@ def panel(state,opts,status,busy,csrf,auth,preview,notice,route=''):
             intro+=f'<div class="filter">{search}</div>'+form+rows+'<div class="card-actions"><input type="hidden" name="action" value="save"><ha-button type="submit" variant="brand" appearance="accent">Zapisz wybór</ha-button></div></form>'
         result+=card("SmartThings" if step else "Wybór urządzeń",intro,action("scan","Pobierz listę urządzeń"))
     elif tab=="settings":
-        labels=dict(idle_minutes="W spoczynku",on_seconds="Po włączeniu",active_seconds="W trakcie pracy",final_seconds="Ostatnie 5 minut cyklu",sensor_minutes="Czujniki telewizorów",offline_minutes="Urządzenia offline",backoff_minutes="Przerwa po błędzie HTTP 429",daily_budget="Dzienny limit wywołań CLI")
+        labels={
+            "idle_minutes":"W spoczynku", "on_seconds":"Włączone bez programu",
+            "active_seconds":"Podczas programu", "final_seconds":"Ostatnie 5 minut",
+            "sensor_minutes":"Czujniki TV i huby", "offline_minutes":"Urządzenia offline",
+            "backoff_minutes":"Przerwa po błędzie HTTP 429", "daily_budget":"Dzienny limit wywołań CLI",
+        }
         def setting(k):
             unit="min" if k.endswith("_minutes") else "s" if k.endswith("_seconds") else ""
             lo,hi=LIMITS[k]
-            return f'<ha-settings-row wrap-heading><span slot="heading">{labels[k]}</span><span slot="description">Domyślnie {DEFAULTS[k]} {unit} · zakres {lo}–{hi}</span><ha-input accessible-label="{labels[k]}" type="number" input-suffix="{unit}" required name="{k}" value="{opts[k]}" min="{lo}" max="{hi}"></ha-input></ha-settings-row>'
+            cap=f' max="{hi}"' if hi is not None else ""
+            hint="Wszystkie wywołania. Reset o północy UTC." if k=="daily_budget" else ""
+            sub=f'<span slot="description">{hint}</span>' if hint else ""
+            return f'<ha-settings-row wrap-heading><span slot="heading">{labels[k]}</span>{sub}<ha-input accessible-label="{labels[k]}" type="number" input-suffix="{unit}" required name="{k}" value="{opts[k]}" min="{lo}"{cap} step="1"></ha-input></ha-settings-row>'
         fields=[setting(k) for k in labels]
         if not step:
             account_status = ("Wylogowano" if state.get("signed_out") else "Wymagane logowanie"
                               if not linked else "Połączono" if status=="ok" else "Sesja zapisana")
-            account = '<ha-list-base>' + row("SmartThings","Ostatni udany odczyt "+stamp(state.get("last_ok")),account_status,"cloud") + '</ha-list-base>'
+            account = '<ha-list-base>' + row("SmartThings","Ostatnia udana operacja "+stamp(state.get("last_ok")),account_status,"cloud") + '</ha-list-base>'
             choices = action("login","Zaloguj ponownie" if linked else "Połącz konto Samsung",style="main")
             if not state.get("signed_out") and catalog:
                 choices = '<ha-button href="?view=logout" appearance="plain">Wyloguj</ha-button>' + choices
             result += card("Konto Samsung", account, choices)
-            result += action("setup_start","Uruchom kreator konfiguracji")
         if step != 3:
-            pairing_card=card("Parowanie z Home Assistant" if not step else "Home Assistant", f"""
-          <div class="card-content"><p>Wklej kod w kreatorze integracji ST Companion. Kod jest jednorazowy i wygasa po 5 minutach.</p>
-          <div id="pair-result" hidden><input readonly translate="no" aria-label="Kod parowania" autocomplete="off" spellcheck="false">
+            paired = received(state, time.time())
+            pair_status = "Połączono" if paired else "Brak potwierdzenia"
+            pair_info = row("ST Companion",value=pair_status,glyph="devices") if not step else ""
+            pair_action = "Wygeneruj kod"
+            if not paired:
+                pair_info += """<div class="card-content"><p>W integracji ST Companion wybierz „Połącz automatycznie”.</p>
+                <a target="_blank" rel="noopener noreferrer" href="/config/integrations">Otwórz integracje</a> ·
+                <a target="_blank" rel="noopener noreferrer" href="https://github.com/andrzejmarek/ha-st-companion-integration#installation">Jak zainstalować integrację?</a></div>"""
+            pairing_card=card("Home Assistant", pair_info + """
+          <div id="pair-result" class="card-content" hidden>
+          <p>Wpisz kod w integracji ST Companion w ciągu 5 minut.</p>
+          <input readonly translate="no" aria-label="Kod parowania" autocomplete="off" spellcheck="false">
           <ha-button type="button" appearance="plain" id="pair-copy">Kopiuj kod</ha-button></div>
-          <div role="status" id="pair-message"></div></div>""",
-          f'<ha-button type="button" id="pair-create" data-csrf="{csrf}" appearance="outlined">Wygeneruj kod</ha-button>')
+          <div role="status" id="pair-message"></div>""",
+          f'<ha-button type="button" id="pair-create" data-csrf="{csrf}" appearance="outlined">{pair_action}</ha-button>')
             if step == 4:
-                paired = received(state, time.time())
                 result += ('<ha-alert alert-type="success">Home Assistant odbiera dane.</ha-alert>' if paired else
-                           '<p>Dodaj integrację ST Companion w Home Assistant. Wygeneruj kod, gdy poprosi o niego kreator integracji.</p>')
+                           '')
                 if not paired:
                     result += pairing_card
                 result += action("next","Dalej" if paired else "Sprawdź połączenie",style="main")
                 return result + "</section></main></body></html>"
             result += pairing_card
         if not step:
-            result+=card("Language / Język",'<ha-settings-row><span slot="heading">ST Companion</span><ha-button id="language" type="button" appearance="outlined" translate="no">English</ha-button></ha-settings-row>')
+            result+=card("Panel",'<ha-settings-row wrap-heading><span slot="heading">Język</span><ha-select id="language" aria-label="Język panelu"></ha-select></ha-settings-row>',action("setup_start","Uruchom kreator konfiguracji"))
         result+=form+'<input type="hidden" name="action" value="settings">'
-        result+=card("Częstotliwość odczytów",'<div class="card-content">Dodatek grupuje odczyty i daje pierwszeństwo pracującym urządzeniom oraz poleceniom.</div>'+"".join(fields[:5]))
-        result+=card("Limity i ponowne próby","".join(fields[5:]),'<ha-button type="submit" variant="brand" appearance="accent">Zapisz zmiany</ha-button>')
+        result+=card("Częstotliwość odczytów",'<div class="card-content">Przy niskim limicie urządzenia w spoczynku są odpytywane rzadziej.</div>'+"".join(fields[:6]))
+        result+=card("Limity i ponowne próby","".join(fields[6:]),'<ha-button type="submit" variant="brand" appearance="accent">Zapisz zmiany</ha-button>')
         result+='</form>'+action("defaults","Przywróć domyślne")
     elif tab=="health":
-        connection='<ha-list-base>'+row("SmartThings",f'Ostatni udany odczyt {stamp(state.get("last_ok"))}',esc(status_text),"cloud")
-        connection+=row("Dzienny limit dodatku","Reset o północy UTC",f'{count} / {budget}',"health")+'</ha-list-base>'
+        connection='<ha-list-base>'+row("SmartThings",f'Ostatnia udana operacja {stamp(state.get("last_ok"))}',esc(status_text),"cloud")
+        connection+=row("Wywołania CLI dzisiaj","Reset o północy UTC",f'{count} / {budget}',"health")+'</ha-list-base>'
         connection+=f'<div class="meter"><wa-progress-bar aria-label="Wykorzystany limit" value="{min(100,100*count/budget)}"></wa-progress-bar></div>'
-        connection+=row("Odpowiedzi HTTP 429","Od instalacji",str(state.get("quota",0)))
-        connection+=f'<p>Jedno wywołanie CLI może wysłać kilka żądań. Limit dodatku ustalasz w ustawieniach. Samsung rozlicza zapytania osobno.</p><p>ST Companion {VERSION} · CLI 3.0.1</p>'
-        result+='<div data-live><div class="columns health">'+card("Połączenie",connection)+diagnostics(state)+'</div>'+history(state)+'</div>'
+        connection+=row("Błędy HTTP 429","Od instalacji",str(state.get("quota",0)),"cloud")
+        connection+='<p>Jedno wywołanie CLI może wysłać kilka żądań do Samsunga.</p>'
+        result+='<div data-live><div class="columns health">'+card("Połączenie",connection)+diagnostics(state)+'</div>'
+        result+=measurements(state)+history(state)+f'<p class="st-version">ST Companion {VERSION} · CLI 3.0.1</p></div>'
     else:
-        intro=f'<ha-settings-row wrap-heading><img src="./icon.png" slot="prefix" alt="" width="44" height="44"><span slot="heading">ST Companion</span><span slot="description">{esc(status_text)} · Ostatni odczyt {stamp(state.get("last_ok"))}</span>'
+        intro=f'<ha-settings-row wrap-heading><img src="./icon.png" slot="prefix" alt="" width="44" height="44"><span slot="heading">ST Companion</span><span slot="description">{esc(status_text)} · Ostatnia udana operacja {stamp(state.get("last_ok"))}</span>'
         intro+=(action("refresh","Odśwież wszystko","all") if selected else "")+'</ha-settings-row>'
         result+='<div data-live><ha-card outlined class="account">'+intro+'</ha-card>'
         devices='<ha-list-nav aria-label="Urządzenia">'

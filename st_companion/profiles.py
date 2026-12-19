@@ -1,5 +1,6 @@
 """Default readings for the supported device families. Keep raw values separate."""
 import math
+import time
 from datetime import datetime
 
 ACTIVE={"run","running","active","pause","paused"}
@@ -29,11 +30,45 @@ def flag(value):
     if text in ("false","off","disabled","closed","close","unlocked","notdetected","nosound","no","0"): return False
     return None
 
-def normalized(state,key):
+def epoch(stamp):
+    """Do not interpret a timestamp without an offset in the container's timezone."""
+    try:
+        dt=datetime.fromisoformat(str(stamp).replace("Z","+00:00"))
+        return dt.timestamp() if dt.tzinfo else None
+    except (ValueError,TypeError,OverflowError,OSError):
+        return None
+
+
+def cycle_time(fields,now,reported_at):
+    """Count down locally. Re-reading a cached SmartThings value is not a new sample."""
+    end=epoch(fields.get("end"))
+    raw=fields.get("remaining")
+    if raw is not None:
+        fields["remaining"]=math.ceil(raw)
+    if fields["mode"] in ("pause","paused"):
+        fields["end"]=None
+        return
+    if end is not None and end>now:
+        fields["remaining"]=math.ceil((end-now)/60)
+        return
+    fields["end"]=None
+    # A missed deadline is not proof of completion. Never jump back to the
+    # old duration. Only accept a newer independent report in that case.
+    stamp=epoch(reported_at)
+    if end is not None and (stamp is None or stamp<=end):
+        fields["remaining"]=None
+    elif raw is not None and stamp is not None and stamp<=now:
+        left=stamp+60*raw-now
+        fields["remaining"]=math.ceil(left/60) if left>0 else None
+
+
+def normalized(state,key,*,now=None):
+    if now is None:
+        now=time.time()
     item=state.get("cache",{}).get(key,{})
     meta=state["catalog"][key]
     kind=profile(meta)
-    attrs={name:(v,u) for name,v,u,_ in state.get("attributes",{}).get(key,[]) if v!="•••"}
+    attrs={name:(v,u,ts) for name,v,u,ts in state.get("attributes",{}).get(key,[]) if v!="•••"}
     parts={}
     for part,old in item.get("parts",{}).items():
         fields={k:v for k,v in old.items() if v is not None}
@@ -41,18 +76,23 @@ def normalized(state,key):
             for path in paths:
                 full=part+"."+path
                 if full not in attrs: continue
-                value,unit=attrs[full]
+                value,unit,ts=attrs[full]
                 if value=="" or str(value).startswith(("[","{")): continue
                 if name in ("temperature","target"):
                     value=number(value,-100,1000)
                     if value is not None and unit in ("F","°F"): value=round((value-32)*5/9,1)
-                if name=="remaining" and unit in ("s","sec","seconds"):
+                if name=="remaining":
                     value=number(value)
-                    if value is not None: value=math.ceil(value/60)
+                    if value is None: continue
+                    unit=str(unit or "").strip().lower()
+                    if unit in ("s","sec","seconds","second"):
+                        value=value/60
+                    elif unit not in ("","min","m","minute","minutes"):
+                        continue
                 result=convert(value) if value is not None else None
                 if result is not None:
                     fields[name]=result
-                    return
+                    return ts
         put("door","samsungce.doorState.doorState","contactSensor.contact","samsungce.autoDoorRelease.doorStatus",convert=flag)
         put("child_lock","samsungce.kidsLock.lockState","custom.kidsLock.kidsLock",convert=flag)
         put("auto_open","samsungce.autoDoorRelease.autoDoorReleaseEnabled",convert=flag)
@@ -77,17 +117,13 @@ def normalized(state,key):
                 "samsungce.dryerCycle.dryerCycle","ovenMode.ovenMode","samsungce.ovenMode.ovenMode",
                 convert=lambda x:None if x in ("Others","NoOperation","none") else x)
             put("progress",group+"progress","samsungce.dishwasherOperation.progressPercentage","samsungce."+group+"progress",convert=lambda x:number(x,0,100))
-            put("remaining","samsungce.dishwasherOperation.remainingTime","samsungce."+group+"remainingTime",convert=number)
+            reported_at=put("remaining","samsungce.dishwasherOperation.remainingTime","samsungce."+group+"remainingTime",convert=number)
             if not active:
                 fields.update(phase="idle",end=None)
                 for name in ("remaining","progress"):
                     if name in fields: fields[name]=0
-            elif fields.get("end"):
-                try:
-                    seconds=datetime.fromisoformat(str(fields["end"]).replace("Z","+00:00")).timestamp()-item["seen"]
-                    if seconds<=0: fields["end"]=None
-                    elif "remaining" not in fields: fields["remaining"]=math.ceil(seconds/60)
-                except (ValueError,TypeError,OverflowError,KeyError):fields["end"]=None
+            else:
+                cycle_time(fields,now,reported_at)
             if kind=="oven":
                 put("temperature","temperatureMeasurement.temperature",convert=number)
                 put("target","ovenSetpoint.ovenSetpoint",convert=number)

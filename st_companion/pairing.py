@@ -37,6 +37,11 @@ class Pairing:
             self.expires = time.monotonic() + LIFETIME
             return host + "." + code.decode()
 
+    def stage(self, ticket):
+        with self.lock:
+            self.pending = Fernet(ticket)
+            self.expires = time.monotonic() + 30
+
     def redeem(self, request, key):
         with self.lock:
             if time.monotonic() >= self.expires:
@@ -55,3 +60,4 @@ class Pairing:
 
 
 pairing = Pairing()
+automatic = Pairing()

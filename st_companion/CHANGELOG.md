@@ -1,3 +1,10 @@
+## 0.7.0
+
+- Advertise ST Companion via Supervisor and support code-free pairing with integration 0.7.0. Manual codes remain available.
+- Estimate remaining time from cycle completion and distinguish cycle duration from live progress.
+- Show median times for successful reads and verified commands. Keep 256 read samples for up to 24 hours and 100 commands for up to seven days.
+- Follow the Home Assistant or browser language, allow explicit language selection, and support daily budgets above 2,000.
+
 ## 0.6.2
 
 - Guide new installations through Samsung sign-in, device discovery, synchronization, pairing and a verified summary.
